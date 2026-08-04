@@ -14,6 +14,7 @@ const WORKFLOW_FILES: Record<Exclude<ProjectType, "UNKNOWN">, string> = {
   FLUTTER: "flutter-ios-build.yml",
   REACT_NATIVE: "react-native-ios-build.yml",
   MAUI: "maui-ios-build.yml",
+  KMP: "kmp-ios-build.yml",
 };
 
 export function workflowCommand(opts: WorkflowOptions): void {
@@ -21,7 +22,7 @@ export function workflowCommand(opts: WorkflowOptions): void {
   const type = resolveProjectType(cwd, opts.type);
 
   if (type === "UNKNOWN") {
-    console.error(chalk.red("Could not detect project type. Run this from an Expo, Flutter, React Native, .NET MAUI, or Xcode project, or pass --type EXPO/FLUTTER/REACT_NATIVE/MAUI/XCODE."));
+    console.error(chalk.red("Could not detect project type. Run this from an Expo, Flutter, React Native, .NET MAUI, Kotlin Multiplatform, or Xcode project, or pass --type EXPO/FLUTTER/REACT_NATIVE/MAUI/KMP/XCODE."));
     process.exit(1);
   }
 
@@ -55,6 +56,7 @@ function workflowTemplate(type: Exclude<ProjectType, "UNKNOWN">): string {
   if (type === "FLUTTER") return flutterWorkflow;
   if (type === "REACT_NATIVE") return reactNativeWorkflow;
   if (type === "MAUI") return mauiWorkflow;
+  if (type === "KMP") return kmpWorkflow;
   return xcodeWorkflow;
 }
 
@@ -899,6 +901,146 @@ ${fetchAndInstallCredentialsStep}
             exit 1
           fi
           cp "$IPA" app.ipa
+
+      - name: Upload IPA to Ferome
+        run: |
+          curl -f -sS -X POST "\${{ inputs.upload_url }}" -F "ipa=@app.ipa"
+
+${submitToAppStoreConnectSteps}
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-\${{ inputs.build_id }}
+          path: app.ipa
+
+      - name: Notify Ferome success
+        if: success()
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" \\
+            -H "Content-Type: application/json" \\
+            -d "$(printf '{"build_id":"%s","status":"success","run_id":"%s"}' "$BUILD_ID" "$GITHUB_RUN_ID")"
+        env:
+          CALLBACK_URL: \${{ inputs.callback_url }}
+          BUILD_ID: \${{ inputs.build_id }}
+
+      - name: Notify Ferome failure
+        if: failure() || cancelled()
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" \\
+            -H "Content-Type: application/json" \\
+            -d "$(printf '{"build_id":"%s","status":"failed","run_id":"%s"}' "$BUILD_ID" "$GITHUB_RUN_ID")"
+        env:
+          CALLBACK_URL: \${{ inputs.callback_url }}
+          BUILD_ID: \${{ inputs.build_id }}
+`;
+
+const kmpWorkflow = `name: Ferome Kotlin Multiplatform iOS Build
+
+"on":
+  workflow_dispatch:
+    inputs:
+${commonInputs}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Notify Ferome started
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" \\
+            -H "Content-Type: application/json" \\
+            -d "$(printf '{"build_id":"%s","status":"started","run_id":"%s"}' "$BUILD_ID" "$GITHUB_RUN_ID")"
+        env:
+          CALLBACK_URL: \${{ inputs.callback_url }}
+          BUILD_ID: \${{ inputs.build_id }}
+
+      - name: Download project
+        run: |
+          curl -L "\${{ inputs.project_url }}" -o project.zip
+          unzip -q project.zip -d project
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Make Gradle wrapper executable
+        working-directory: project
+        run: chmod +x gradlew
+
+      - name: Write Apple API key
+        run: |
+          mkdir -p private_keys
+          printf '%s' "$APPLE_API_KEY_CONTENT" > "private_keys/AuthKey_\${{ inputs.apple_api_key_id }}.p8"
+        env:
+          APPLE_API_KEY_CONTENT: \${{ inputs.apple_api_key_content }}
+
+${fetchAndInstallCredentialsStep}
+
+      - name: Build archive
+        working-directory: project/iosApp
+        run: |
+          SCHEME="\${{ inputs.scheme }}"
+          if [ -z "$SCHEME" ]; then
+            echo "Missing Xcode scheme input"
+            exit 1
+          fi
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" -print -quit)
+          if [ -n "$WORKSPACE" ]; then
+            PROJECT_FLAGS=(-workspace "$WORKSPACE")
+          else
+            XCODEPROJ=$(find . -maxdepth 1 -name "*.xcodeproj" -print -quit)
+            if [ -z "$XCODEPROJ" ]; then
+              echo "Could not find an .xcworkspace or .xcodeproj in iosApp/"
+              exit 1
+            fi
+            PROJECT_FLAGS=(-project "$XCODEPROJ")
+          fi
+          # ENABLE_USER_SCRIPT_SANDBOXING=NO -- Xcode 15+'s script sandbox otherwise blocks
+          # the Kotlin/Gradle framework-embed Run Script build phase from reading/writing
+          # the files it needs.
+          xcodebuild archive \\
+            "\${PROJECT_FLAGS[@]}" \\
+            -scheme "$SCHEME" \\
+            -configuration Release \\
+            -archivePath ../../build/App.xcarchive \\
+            CODE_SIGN_STYLE=Manual \\
+            CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
+            DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
+            PROVISIONING_PROFILE="$FEROME_PROFILE_UUID" \\
+            ENABLE_USER_SCRIPT_SANDBOXING=NO
+
+      - name: Export IPA
+        working-directory: project/iosApp
+        run: |
+          cat > ../../ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>$FEROME_CODE_SIGN_IDENTITY</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>\${{ inputs.app_identifier }}</key>
+              <string>$FEROME_PROFILE_UUID</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \\
+            -archivePath ../../build/App.xcarchive \\
+            -exportPath ../../build/export \\
+            -exportOptionsPlist ../../ExportOptions.plist
+          find ../../build/export -name "*.ipa" -maxdepth 1 -print -quit | xargs -I {} cp {} ../../app.ipa
 
       - name: Upload IPA to Ferome
         run: |

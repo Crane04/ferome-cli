@@ -83,14 +83,14 @@ program
   .command("init")
   .description("Set up the current project for Ferome builds")
   .option("--force", "Overwrite an existing Ferome workflow")
-  .option("--type <type>", "Project type to set up: EXPO, FLUTTER, REACT_NATIVE, or XCODE")
+  .option("--type <type>", "Project type to set up: EXPO, FLUTTER, REACT_NATIVE, MAUI, KMP, or XCODE")
   .action(workflowCommand);
 
 program
   .command("workflow")
   .description("Install the Ferome GitHub Actions workflow in the current project")
   .option("--force", "Overwrite an existing Ferome workflow")
-  .option("--type <type>", "Project type to install workflow for: EXPO, FLUTTER, REACT_NATIVE, or XCODE")
+  .option("--type <type>", "Project type to install workflow for: EXPO, FLUTTER, REACT_NATIVE, MAUI, KMP, or XCODE")
   .action(workflowCommand);
 
 program

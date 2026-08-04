@@ -3,7 +3,7 @@ import path from "path";
 import { execSync } from "child_process";
 import archiver from "archiver";
 
-export type ProjectType = "EXPO" | "XCODE" | "FLUTTER" | "REACT_NATIVE" | "MAUI" | "UNKNOWN";
+export type ProjectType = "EXPO" | "XCODE" | "FLUTTER" | "REACT_NATIVE" | "MAUI" | "KMP" | "UNKNOWN";
 
 export interface FeromeProjectConfig {
   projectId?: string;
@@ -53,6 +53,17 @@ export function detectProjectType(dir: string): ProjectType {
   // .NET MAUI: a .csproj (root or one level down) with <UseMaui>true</UseMaui>
   if (findMauiProjectFile(dir)) return "MAUI";
 
+  // Kotlin Multiplatform: a Gradle root with a module using kotlin("multiplatform"),
+  // and an iosApp/ Xcode project (the JetBrains-wizard direct-framework-embedding layout).
+  const settingsGradleKts = path.join(dir, "settings.gradle.kts");
+  const settingsGradle = path.join(dir, "settings.gradle");
+  if (fs.existsSync(settingsGradleKts) || fs.existsSync(settingsGradle)) {
+    const iosAppDir = path.join(dir, "iosApp");
+    if (fs.existsSync(iosAppDir) && hasXcodeProject(iosAppDir) && hasKotlinMultiplatformModule(dir)) {
+      return "KMP";
+    }
+  }
+
   // Xcode: has a .xcodeproj or .xcworkspace
   if (hasXcodeProject(dir)) return "XCODE";
 
@@ -86,6 +97,42 @@ export function findMauiProjectFile(dir: string): string | null {
   return null;
 }
 
+function findGradleBuildFiles(dir: string): string[] {
+  const results: string[] = [];
+
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile() && (entry.name === "build.gradle.kts" || entry.name === "build.gradle")) {
+      results.push(path.join(dir, entry.name));
+    } else if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules" && entry.name !== "build" && entry.name !== "iosApp") {
+      const nested = path.join(dir, entry.name);
+      for (const nestedEntry of fs.readdirSync(nested, { withFileTypes: true })) {
+        if (nestedEntry.isFile() && (nestedEntry.name === "build.gradle.kts" || nestedEntry.name === "build.gradle")) {
+          results.push(path.join(nested, nestedEntry.name));
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+function hasKotlinMultiplatformModule(dir: string): boolean {
+  // Covers both the classic DSL (kotlin("multiplatform") / id("org.jetbrains.kotlin.multiplatform"))
+  // and the Gradle version-catalog convention used by the current JetBrains KMP wizard/template,
+  // where build.gradle.kts only has an alias (e.g. alias(libs.plugins.kotlinMultiplatform)) and the
+  // actual plugin id lives in gradle/libs.versions.toml.
+  const filesToCheck = [...findGradleBuildFiles(dir), path.join(dir, "gradle", "libs.versions.toml")];
+
+  for (const file of filesToCheck) {
+    if (!fs.existsSync(file)) continue;
+    const content = fs.readFileSync(file, "utf8");
+    if (/kotlin\(\s*["']multiplatform["']\s*\)/.test(content) || content.includes("org.jetbrains.kotlin.multiplatform")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasXcodeProject(dir: string): boolean {
   const entries = fs.readdirSync(dir);
   return entries.some((e) => e.endsWith(".xcodeproj") || e.endsWith(".xcworkspace"));
@@ -103,6 +150,7 @@ export function findBundleId(dir: string, type: ProjectType): string | null {
   if (type === "XCODE") return findXcodeBundleId(dir);
   if (type === "FLUTTER" || type === "REACT_NATIVE") return findXcodeBundleId(path.join(dir, "ios"));
   if (type === "MAUI") return findMauiBundleId(dir);
+  if (type === "KMP") return findKmpBundleId(dir) ?? findXcodeBundleId(path.join(dir, "iosApp"));
   return null;
 }
 
@@ -195,6 +243,18 @@ function findMauiBundleId(dir: string): string | null {
   return null;
 }
 
+// The KMP wizard template externalizes the bundle ID into iosApp/Configuration/Config.xcconfig
+// (BUNDLE_ID=...) and project.pbxproj just references it as an unresolved "${BUNDLE_ID}${TEAM_ID}"
+// build-setting placeholder, so the normal pbxproj PRODUCT_BUNDLE_IDENTIFIER lookup doesn't work here.
+function findKmpBundleId(dir: string): string | null {
+  const xcconfig = path.join(dir, "iosApp", "Configuration", "Config.xcconfig");
+  if (!fs.existsSync(xcconfig)) return null;
+
+  const content = fs.readFileSync(xcconfig, "utf8");
+  const match = content.match(/^BUNDLE_ID\s*=\s*(.+)$/m);
+  return match?.[1]?.trim() || null;
+}
+
 function findXcodeBundleId(dir: string): string | null {
   const entries = fs.readdirSync(dir);
   const xcodeproj = entries.find((entry) => entry.endsWith(".xcodeproj"));
@@ -242,6 +302,9 @@ export function zipProject(dir: string, outputPath: string): Promise<void> {
         "macos/**",
         "web/**",
         "windows/**",
+        ".gradle/**",
+        "**/build/**",
+        ".kotlin/**",
         ".expo/**",
         "dist/**",
         "build/**",

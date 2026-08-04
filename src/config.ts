@@ -5,6 +5,7 @@ interface FeromeConfig {
 }
 
 export const SERVER_URL = "https://api.ferome.dev";
+export const DASHBOARD_URL = "https://ferome.dev";
 
 export const config = new Conf<FeromeConfig>({
   projectName: "ferome",

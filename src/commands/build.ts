@@ -14,7 +14,7 @@ import {
   zipProject,
 } from "../project.js";
 import { triggerBuild, getBuild, listAppleKeys } from "../api.js";
-import { getToken } from "../config.js";
+import { getToken, DASHBOARD_URL } from "../config.js";
 
 interface BuildOptions {
   projectName?: string;
@@ -82,7 +82,7 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
   const type = detectProjectType(cwd);
 
   if (type === "UNKNOWN") {
-    spinner.fail("Could not detect project type. Make sure you're in an Expo, Flutter, React Native, .NET MAUI, or Xcode project root.");
+    spinner.fail("Could not detect project type. Make sure you're in an Expo, Flutter, React Native, .NET MAUI, Kotlin Multiplatform, or Xcode project root.");
     process.exit(1);
   }
 
@@ -107,6 +107,11 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
   }
   if (type === "REACT_NATIVE" && !scheme) {
     const detected = findXcodeScheme(path.join(cwd, "ios"));
+    scheme = detected ?? await prompt("Xcode scheme: ");
+    console.log(chalk.dim(`Using scheme: ${scheme}`));
+  }
+  if (type === "KMP" && !scheme) {
+    const detected = findXcodeScheme(path.join(cwd, "iosApp"));
     scheme = detected ?? await prompt("Xcode scheme: ");
     console.log(chalk.dim(`Using scheme: ${scheme}`));
   }
@@ -146,6 +151,7 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
 
     const result = await triggerBuild(formData);
     uploadSpinner.succeed(`Build queued — ID: ${chalk.cyan(result.buildId)} Project: ${chalk.cyan(result.projectId)}`);
+    console.log(chalk.dim(`View on the dashboard: ${chalk.cyan(`${DASHBOARD_URL}/builds/${result.buildId}`)}`));
 
     saveProjectConfig(cwd, {
       ...projectConfig,

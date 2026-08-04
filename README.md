@@ -140,9 +140,11 @@ This prints a link to create the token at [expo.dev/settings/access-tokens](http
 | `EXPO` | `eas.json`, or `app.json`/`app.config.js`/`app.config.ts` with an `expo` field |
 | `FLUTTER` | `pubspec.yaml` + an `ios/` directory containing an Xcode project |
 | `REACT_NATIVE` | `package.json` depending on `react-native` + an `ios/` directory containing an Xcode project |
+| `MAUI` | A `.csproj` (root or one level down) with `<UseMaui>true</UseMaui>` |
+| `KMP` | `settings.gradle.kts`/`settings.gradle` + a module using `kotlin("multiplatform")` + an `iosApp/` directory containing an Xcode project |
 | `XCODE` | A `.xcodeproj` or `.xcworkspace` in the project root |
 
-Bundle IDs are read from `app.json`/`app.config.(js\|ts)` for Expo, or from `PRODUCT_BUNDLE_IDENTIFIER` in `project.pbxproj` for Xcode/Flutter/React Native.
+Bundle IDs are read from `app.json`/`app.config.(js\|ts)` for Expo, from `PRODUCT_BUNDLE_IDENTIFIER` in `project.pbxproj` for Xcode/Flutter/React Native, from `BUNDLE_ID` in `iosApp/Configuration/Config.xcconfig` for KMP (falling back to `iosApp/project.pbxproj` if that file isn't present), or from `<ApplicationId>` in the `.csproj` for MAUI.
 
 ## Resetting local settings
 
