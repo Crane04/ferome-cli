@@ -34,7 +34,8 @@
     "dev": "tsx src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "test": "tsx --test src/workflow.test.ts src/project.test.ts src/preflight.test.ts src/build-id.test.ts"
   },
   "dependencies": {
     "archiver": "^7.0.1",

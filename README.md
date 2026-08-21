@@ -12,6 +12,8 @@ Requires a free account at [ferome.dev](https://ferome.dev) — sign in with Git
 ferome login
 ```
 
+See [CHANGELOG.md](CHANGELOG.md) for recent changes.
+
 ## Quick start
 
 ```sh
@@ -46,21 +48,23 @@ Opens `https://api.ferome.dev/auth/github?cli=1` in your default browser and sta
 
 ### `ferome init` / `ferome workflow`
 
-Detects your project type (see [Project detection](#project-detection)) and writes the matching workflow to `.github/workflows/`:
+Detects your project type (see [Project detection](#project-detection)) and writes the matching workflow to `.github/workflows/` at the **git repository root** (not necessarily the current directory). GitHub Actions only loads workflows from the repo root, so a Flutter app in `client_app/` still gets `.github/workflows/flutter-ios-build.yml` next to `.git`.
 
 ```txt
 .github/workflows/expo-ios-build.yml
 .github/workflows/flutter-ios-build.yml
 .github/workflows/react-native-ios-build.yml
 .github/workflows/xcode-ios-build.yml
+.github/workflows/maui-ios-build.yml
+.github/workflows/kmp-ios-build.yml
 ```
 
 | Flag | Description |
 | --- | --- |
 | `--force` | Overwrite an existing Ferome workflow file |
-| `--type <EXPO\|FLUTTER\|REACT_NATIVE\|XCODE>` | Skip auto-detection and set the project type explicitly |
+| `--type <EXPO\|FLUTTER\|REACT_NATIVE\|MAUI\|KMP\|XCODE>` | Skip auto-detection and set the project type explicitly |
 
-Commit and push the workflow file before running `ferome build` — Ferome dispatches it as a GitHub Actions `workflow_dispatch` run in your own repo.
+Commit and push the workflow file before running `ferome build` — Ferome dispatches it as a GitHub Actions `workflow_dispatch` run in your own repo. If you previously generated a workflow and GitHub starts returning **422 Unexpected inputs**, run `ferome init --force`, commit, and push so the YAML inputs match what the API sends (including `build_number`).
 
 Expo projects also need an Expo access token saved as a GitHub Actions secret. `ferome init` prints the setup steps automatically when it writes an Expo workflow; run `ferome expo token` to see them again anytime.
 
@@ -68,26 +72,43 @@ Expo projects also need an Expo access token saved as a GitHub Actions secret. `
 
 Zips the current directory, uploads it, and triggers a build on a GitHub Actions macOS runner in your own repo, then polls for the result (checks every 15s, up to 30 minutes) and prints the signed `.ipa` download URL on success.
 
+Before uploading, `ferome build` preflights locally so a 20-minute macOS job is not spent discovering a missing workflow, a 422 input mismatch, a GitHub login that cannot dispatch on the target repo, or a Flutter `path:` package that is not in the zip.
+
 | Flag | Description |
 | --- | --- |
 | `--project-name <name>` | Name to use when creating/updating the Ferome project |
 | `--bundle-id <id>` | Bundle identifier, e.g. `com.yourco.app` |
 | `--repo <owner/repo>` | GitHub repo to run the workflow in |
 | `--apple-key-id <id>` | Apple App Store Connect API key ID to sign with |
-| `--scheme <scheme>` | Xcode scheme (Xcode and bare React Native/Flutter projects) |
-| `--auto-submit` | Submit to App Store Connect after a successful build — **Expo projects only**; other project types build and upload the `.ipa` but don't submit |
+| `--scheme <scheme>` | Xcode scheme (Xcode, Flutter flavors, and bare React Native/KMP projects) |
+| `--auto-submit` | Submit to App Store Connect in the same macOS job after a successful build |
 
 Any flag you omit is either auto-detected (bundle ID, Xcode scheme), read from the saved project config, or prompted for interactively. If you have more than one saved Apple API key and don't pass `--apple-key-id`, you're prompted to pick one; if you have exactly one, it's used automatically.
 
 Settings used for a successful build are remembered in `.ferome/config.json` in the project directory, so subsequent `ferome build` runs in the same project need fewer flags/prompts. Files matching `node_modules/`, `.git/`, `.ferome/`, `ios/Pods/`, `ios/.symlinks/`, `ios/Flutter/ephemeral/`, `.dart_tool/`, `android/`, `.expo/`, `dist/`, `build/`, `*.ipa`, and `*.zip` are excluded from the upload.
 
+Flutter apps that use `path:` dependencies outside the app directory (for example `path: ../packages/core`) are zipped from the common parent so those packages are on the runner. A `FEROME_APP_DIR` marker tells the workflow where the Flutter app lives inside the zip.
+
+### Native iOS signing
+
+Ferome only provisions an **Apple Distribution** certificate. Native workflows (Flutter, React Native, Xcode, Kotlin Multiplatform) therefore:
+
+1. Archive with `CODE_SIGNING_ALLOWED=NO` — no provisioning profile on the `xcodebuild` command line. A command-line `PROVISIONING_PROFILE` is inherited by **every** target, including CocoaPods frameworks, which then fail with "does not support provisioning profiles".
+2. Sign only at `exportArchive`, via `ExportOptions.plist`: `teamID`, `signingStyle: manual`, `signingCertificate: iPhone Distribution`, and the Ferome profile **name** keyed by the app bundle id.
+3. Run any `flutter build ios` step with `--config-only --no-codesign` so Xcode is not asked for a development certificate the runner does not have.
+4. Disable Swift Package Manager (`flutter config --no-enable-swift-package-manager`) because many plugins are still CocoaPods-only.
+
+Flutter `--scheme prod` maps to configuration `Release-prod` when that configuration exists, instead of hardcoding `Release`.
+
+Current Flutter stable requires **iOS 15+**. If the Podfile still says `platform :ios, '13.0'`, preflight warns before CocoaPods fails on the runner.
+
 ### `ferome status <buildId>`
 
-Prints a single build's status, type, project, creation time, a link to the GitHub Actions run (or the workflow, if it hasn't started yet), the `.ipa` URL if finished, and the last known logs if it failed.
+Prints a single build's status, type, project, creation time, a link to the GitHub Actions run (or the workflow, if it hasn't started yet), the `.ipa` URL if finished, and the last known logs if it failed. A unique prefix of the id is accepted (the same value printed by `ferome builds`).
 
 ### `ferome builds`
 
-Lists your 20 most recent builds with their ID, status, type, date, and project name.
+Lists your 20 most recent builds with their full ID, status, type, date, and project name.
 
 ### `ferome projects`
 

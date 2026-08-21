@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { getBuild, listBuilds, listProjects, Build } from "../api.js";
+import { matchBuildIds } from "../build-id.js";
 import { getToken } from "../config.js";
 
 function statusColor(status: Build["status"]): string {
@@ -11,6 +12,25 @@ function statusColor(status: Build["status"]): string {
   }
 }
 
+export async function resolveBuildId(idOrPrefix: string): Promise<string> {
+  const trimmed = idOrPrefix.trim();
+
+  try {
+    await getBuild(trimmed);
+    return trimmed;
+  } catch (first) {
+    const builds = await listBuilds();
+    const matches = matchBuildIds(trimmed, builds.map((build) => build.id));
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      throw new Error(
+        `Ambiguous build id "${trimmed}". Matches:\n${matches.map((id) => `  ${id}`).join("\n")}`
+      );
+    }
+    throw first;
+  }
+}
+
 export async function statusCommand(buildId: string): Promise<void> {
   if (!getToken()) {
     console.error(chalk.red("Not logged in. Run: ferome login"));
@@ -18,7 +38,7 @@ export async function statusCommand(buildId: string): Promise<void> {
   }
 
   try {
-    const build = await getBuild(buildId);
+    const build = await getBuild(await resolveBuildId(buildId));
 
     console.log(`\nBuild ${chalk.cyan(build.id)}`);
     if (build.project) {
@@ -66,7 +86,7 @@ export async function buildsCommand(): Promise<void> {
     for (const build of builds) {
       const date = new Date(build.createdAt).toLocaleDateString();
       const name = build.project?.name ?? build.bundleId ?? "unknown";
-      console.log(`${chalk.cyan(build.id.slice(0, 12))}  ${statusColor(build.status).padEnd(10)}  ${build.type.padEnd(5)}  ${date}  ${name}`);
+      console.log(`${chalk.cyan(build.id)}  ${statusColor(build.status).padEnd(10)}  ${build.type.padEnd(5)}  ${date}  ${name}`);
     }
   } catch (err: unknown) {
     console.error(chalk.red(err instanceof Error ? err.message : String(err)));
