@@ -1,21 +1,13 @@
 import chalk from "chalk";
 import fs from "fs";
 import path from "path";
-import { detectProjectType, ProjectType, readProjectConfig } from "../project.js";
+import { detectProjectType, findGitRoot, ProjectType, readProjectConfig } from "../project.js";
+import { renderCommonInputs, WORKFLOW_FILES } from "../workflow-inputs.js";
 
 interface WorkflowOptions {
   force?: boolean;
   type?: ProjectType;
 }
-
-const WORKFLOW_FILES: Record<Exclude<ProjectType, "UNKNOWN">, string> = {
-  EXPO: "expo-ios-build.yml",
-  XCODE: "xcode-ios-build.yml",
-  FLUTTER: "flutter-ios-build.yml",
-  REACT_NATIVE: "react-native-ios-build.yml",
-  MAUI: "maui-ios-build.yml",
-  KMP: "kmp-ios-build.yml",
-};
 
 export function workflowCommand(opts: WorkflowOptions): void {
   const cwd = process.cwd();
@@ -26,7 +18,9 @@ export function workflowCommand(opts: WorkflowOptions): void {
     process.exit(1);
   }
 
-  const workflowsDir = path.join(cwd, ".github", "workflows");
+  const gitRoot = findGitRoot(cwd);
+  const workflowRoot = gitRoot ?? cwd;
+  const workflowsDir = path.join(workflowRoot, ".github", "workflows");
   const filename = WORKFLOW_FILES[type];
   const workflowPath = path.join(workflowsDir, filename);
 
@@ -40,6 +34,11 @@ export function workflowCommand(opts: WorkflowOptions): void {
   fs.writeFileSync(workflowPath, workflowTemplate(type), "utf8");
 
   console.log(chalk.green(`Created ${path.relative(cwd, workflowPath)}`));
+  if (gitRoot && path.resolve(gitRoot) !== path.resolve(cwd)) {
+    console.log(chalk.dim("GitHub only loads workflows from the repository root, so this file was written there rather than in the current directory."));
+  } else if (!gitRoot) {
+    console.log(chalk.yellow("No git repository found. GitHub Actions only loads `.github/workflows` from the repo root — commit this file there before building."));
+  }
   if (type === "EXPO") {
     printExpoTokenSetup(cwd);
   }
@@ -51,7 +50,7 @@ function resolveProjectType(dir: string, optionType?: ProjectType): ProjectType 
   return detectProjectType(dir);
 }
 
-function workflowTemplate(type: Exclude<ProjectType, "UNKNOWN">): string {
+export function workflowTemplate(type: Exclude<ProjectType, "UNKNOWN">): string {
   if (type === "EXPO") return expoWorkflow;
   if (type === "FLUTTER") return flutterWorkflow;
   if (type === "REACT_NATIVE") return reactNativeWorkflow;
@@ -75,37 +74,7 @@ function printExpoTokenSetup(dir: string): void {
   console.log("");
 }
 
-const commonInputs = `      project_url:
-        required: true
-        type: string
-      apple_api_key_id:
-        required: true
-        type: string
-      apple_issuer_id:
-        required: true
-        type: string
-      apple_api_key_content:
-        required: true
-        type: string
-      app_identifier:
-        required: true
-        type: string
-      scheme:
-        required: false
-        type: string
-      build_id:
-        required: true
-        type: string
-      callback_url:
-        required: true
-        type: string
-      upload_url:
-        required: true
-        type: string
-      auto_submit:
-        required: false
-        type: boolean
-        default: false`;
+const commonInputs = renderCommonInputs();
 
 // Fetches the Distribution Certificate + Provisioning Profile Ferome auto-provisions
 // via Apple's App Store Connect API, and imports them into a temporary Keychain so
@@ -154,6 +123,10 @@ const fetchAndInstallCredentialsStep = `      - name: Fetch and install iOS sign
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
           PROFILE_UUID=$(security cms -D -i /tmp/ios_certs/profile.mobileprovision | plutil -extract UUID raw -o - -)
+          PROFILE_NAME=$(security cms -D -i /tmp/ios_certs/profile.mobileprovision | plutil -extract Name raw -o - - || true)
+          if [ -z "$PROFILE_NAME" ]; then
+            PROFILE_NAME="$PROFILE_UUID"
+          fi
           cp /tmp/ios_certs/profile.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/\${PROFILE_UUID}.mobileprovision"
 
           # Force manual signing downstream instead of relying on xcodebuild's automatic
@@ -164,7 +137,8 @@ const fetchAndInstallCredentialsStep = `      - name: Fetch and install iOS sign
 
           echo "FEROME_TEAM_ID=\${TEAM_ID}" >> "$GITHUB_ENV"
           echo "FEROME_CODE_SIGN_IDENTITY=\${CODE_SIGN_IDENTITY}" >> "$GITHUB_ENV"
-          echo "FEROME_PROFILE_UUID=\${PROFILE_UUID}" >> "$GITHUB_ENV"`;
+          echo "FEROME_PROFILE_UUID=\${PROFILE_UUID}" >> "$GITHUB_ENV"
+          echo "FEROME_PROFILE_NAME=\${PROFILE_NAME}" >> "$GITHUB_ENV"`;
 
 // Submits the built app.ipa to App Store Connect via Apple's own altool, using the
 // same ASC API key already written to private_keys/. Used by Xcode/Flutter/React
@@ -201,6 +175,75 @@ const submitToAppStoreConnectSteps = `      - name: Submit to App Store Connect
         env:
           CALLBACK_URL: \${{ inputs.callback_url }}
           BUILD_ID: \${{ inputs.build_id }}`;
+
+// Command-line PROVISIONING_PROFILE is inherited by every target, including
+// CocoaPods frameworks that cannot take an app profile. Archive unsigned, then
+// apply the distribution cert + profile only at export, keyed by bundle id.
+function exportIpaScript(): string {
+  return `          cat > "$GITHUB_WORKSPACE/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>teamID</key>
+            <string>$FEROME_TEAM_ID</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>iPhone Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>\${{ inputs.app_identifier }}</key>
+              <string>$FEROME_PROFILE_NAME</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \\
+            -archivePath "$GITHUB_WORKSPACE/build/App.xcarchive" \\
+            -exportPath "$GITHUB_WORKSPACE/build/export" \\
+            -exportOptionsPlist "$GITHUB_WORKSPACE/ExportOptions.plist"
+          find "$GITHUB_WORKSPACE/build/export" -name "*.ipa" -maxdepth 1 -print -quit | xargs -I {} cp {} "$GITHUB_WORKSPACE/app.ipa"`;
+}
+
+function disablePodsSigningStep(workingDirectoryExpr: string): string {
+  return `      - name: Disable code signing on CocoaPods targets
+        working-directory: ${workingDirectoryExpr}
+        run: |
+          if [ ! -f Pods/Pods.xcodeproj/project.pbxproj ]; then
+            echo "No Pods project — skipping."
+            exit 0
+          fi
+          ruby <<'RUBY'
+          require "xcodeproj"
+          project = Xcodeproj::Project.open("Pods/Pods.xcodeproj")
+          project.targets.each do |target|
+            target.build_configurations.each do |config|
+              config.build_settings["CODE_SIGNING_ALLOWED"] = "NO"
+              config.build_settings["CODE_SIGNING_REQUIRED"] = "NO"
+              config.build_settings["CODE_SIGN_IDENTITY"] = ""
+              config.build_settings["EXPANDED_CODE_SIGN_IDENTITY"] = ""
+              config.build_settings["PROVISIONING_PROFILE"] = ""
+              config.build_settings["PROVISIONING_PROFILE_SPECIFIER"] = ""
+            end
+          end
+          project.save
+          RUBY`;
+}
+
+const resolveAppDirStep = `      - name: Resolve app directory
+        id: appdir
+        run: |
+          if [ -f project/FEROME_APP_DIR ]; then
+            REL=$(tr -d '\\r\\n' < project/FEROME_APP_DIR)
+            DIR="project/\${REL}"
+          else
+            DIR="project"
+          fi
+          echo "dir=\${DIR}" >> "$GITHUB_OUTPUT"
+          echo "Using app directory: \${DIR}"`;
 
 const expoWorkflow = `name: Ferome Expo iOS Build
 
@@ -480,42 +523,23 @@ ${fetchAndInstallCredentialsStep}
             echo "Missing Xcode scheme input"
             exit 1
           fi
+          BUILD_NUMBER="\${{ inputs.build_number }}"
+          if [ -z "$BUILD_NUMBER" ]; then BUILD_NUMBER=1; fi
+          # Archive unsigned. Passing PROVISIONING_PROFILE on this command line
+          # stamps every target — including frameworks that cannot take an app profile.
+          # Signing is applied only at export, for the app bundle id.
           xcodebuild archive \\
             -scheme "$SCHEME" \\
             -configuration Release \\
-            -archivePath ../build/App.xcarchive \\
-            CODE_SIGN_STYLE=Manual \\
-            CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
-            DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
-            PROVISIONING_PROFILE="$FEROME_PROFILE_UUID"
+            -destination generic/platform=iOS \\
+            -archivePath "$GITHUB_WORKSPACE/build/App.xcarchive" \\
+            CODE_SIGNING_ALLOWED=NO \\
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
       - name: Export IPA
         working-directory: project
         run: |
-          cat > ../ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>signingCertificate</key>
-            <string>$FEROME_CODE_SIGN_IDENTITY</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>\${{ inputs.app_identifier }}</key>
-              <string>$FEROME_PROFILE_UUID</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-          xcodebuild -exportArchive \\
-            -archivePath ../build/App.xcarchive \\
-            -exportPath ../build/export \\
-            -exportOptionsPlist ../ExportOptions.plist
-          find ../build/export -name "*.ipa" -maxdepth 1 -print -quit | xargs -I {} cp {} ../app.ipa
+${exportIpaScript()}
 
       - name: Upload IPA to Ferome
         run: |
@@ -577,23 +601,48 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${resolveAppDirStep}
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
 
+      - name: Disable Swift Package Manager
+        run: flutter config --no-enable-swift-package-manager
+
       - name: Install Flutter dependencies
-        working-directory: project
+        working-directory: \${{ steps.appdir.outputs.dir }}
         run: flutter pub get
 
+      - name: Generate iOS build configuration
+        working-directory: \${{ steps.appdir.outputs.dir }}
+        run: |
+          SCHEME="\${{ inputs.scheme }}"
+          if [ -z "$SCHEME" ]; then
+            SCHEME="Runner"
+          fi
+          BUILD_NUMBER="\${{ inputs.build_number }}"
+          if [ -z "$BUILD_NUMBER" ]; then BUILD_NUMBER=1; fi
+          CONFIG_ARGS=(--config-only --release --no-codesign --build-number "$BUILD_NUMBER")
+          if [ "$SCHEME" != "Runner" ]; then
+            CONFIG_ARGS+=(--flavor "$SCHEME")
+            if [ -f "lib/main_\${SCHEME}.dart" ]; then
+              CONFIG_ARGS+=(-t "lib/main_\${SCHEME}.dart")
+            fi
+          fi
+          flutter build ios "\${CONFIG_ARGS[@]}"
+
       - name: Install CocoaPods dependencies
-        working-directory: project/ios
+        working-directory: \${{ steps.appdir.outputs.dir }}/ios
         run: |
           if [ -f Podfile ]; then
             pod install --repo-update
           else
             echo "No Podfile found (no native plugin dependencies) — skipping pod install."
           fi
+
+${disablePodsSigningStep("${{ steps.appdir.outputs.dir }}/ios")}
 
       - name: Write Apple API key
         run: |
@@ -605,49 +654,37 @@ jobs:
 ${fetchAndInstallCredentialsStep}
 
       - name: Build archive
-        working-directory: project/ios
+        working-directory: \${{ steps.appdir.outputs.dir }}/ios
         run: |
           SCHEME="\${{ inputs.scheme }}"
           if [ -z "$SCHEME" ]; then
             SCHEME="Runner"
           fi
+          BUILD_NUMBER="\${{ inputs.build_number }}"
+          if [ -z "$BUILD_NUMBER" ]; then BUILD_NUMBER=1; fi
+          CONFIGURATION="Release"
+          if [ "$SCHEME" != "Runner" ]; then
+            FLAVOR_CONFIG="Release-$SCHEME"
+            if xcodebuild -workspace Runner.xcworkspace -list 2>/dev/null | grep -Fq "$FLAVOR_CONFIG"; then
+              CONFIGURATION="$FLAVOR_CONFIG"
+            fi
+          fi
+          # Archive unsigned. Do not pass PROVISIONING_PROFILE here — xcodebuild
+          # would inherit it onto every CocoaPods framework target.
           xcodebuild archive \\
             -workspace Runner.xcworkspace \\
             -scheme "$SCHEME" \\
-            -configuration Release \\
-            -archivePath ../../build/App.xcarchive \\
-            CODE_SIGN_STYLE=Manual \\
-            CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
-            DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
-            PROVISIONING_PROFILE="$FEROME_PROFILE_UUID"
+            -configuration "$CONFIGURATION" \\
+            -destination generic/platform=iOS \\
+            -archivePath "$GITHUB_WORKSPACE/build/App.xcarchive" \\
+            CODE_SIGNING_ALLOWED=NO \\
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \\
+            FLUTTER_BUILD_NUMBER="$BUILD_NUMBER"
 
       - name: Export IPA
-        working-directory: project/ios
+        working-directory: \${{ steps.appdir.outputs.dir }}/ios
         run: |
-          cat > ../../ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>signingCertificate</key>
-            <string>$FEROME_CODE_SIGN_IDENTITY</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>\${{ inputs.app_identifier }}</key>
-              <string>$FEROME_PROFILE_UUID</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-          xcodebuild -exportArchive \\
-            -archivePath ../../build/App.xcarchive \\
-            -exportPath ../../build/export \\
-            -exportOptionsPlist ../../ExportOptions.plist
-          find ../../build/export -name "*.ipa" -maxdepth 1 -print -quit | xargs -I {} cp {} ../../app.ipa
+${exportIpaScript()}
 
       - name: Upload IPA to Ferome
         run: |
@@ -722,6 +759,8 @@ jobs:
         working-directory: project/ios
         run: pod install --repo-update
 
+${disablePodsSigningStep("project/ios")}
+
       - name: Write Apple API key
         run: |
           mkdir -p private_keys
@@ -739,6 +778,8 @@ ${fetchAndInstallCredentialsStep}
             echo "Missing Xcode scheme input"
             exit 1
           fi
+          BUILD_NUMBER="\${{ inputs.build_number }}"
+          if [ -z "$BUILD_NUMBER" ]; then BUILD_NUMBER=1; fi
           WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" -print -quit)
           if [ -z "$WORKSPACE" ]; then
             echo "Could not find an .xcworkspace in ios/ (did pod install run?)"
@@ -748,39 +789,15 @@ ${fetchAndInstallCredentialsStep}
             -workspace "$WORKSPACE" \\
             -scheme "$SCHEME" \\
             -configuration Release \\
-            -archivePath ../../build/App.xcarchive \\
-            CODE_SIGN_STYLE=Manual \\
-            CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
-            DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
-            PROVISIONING_PROFILE="$FEROME_PROFILE_UUID"
+            -destination generic/platform=iOS \\
+            -archivePath "$GITHUB_WORKSPACE/build/App.xcarchive" \\
+            CODE_SIGNING_ALLOWED=NO \\
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 
       - name: Export IPA
         working-directory: project/ios
         run: |
-          cat > ../../ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>signingCertificate</key>
-            <string>$FEROME_CODE_SIGN_IDENTITY</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>\${{ inputs.app_identifier }}</key>
-              <string>$FEROME_PROFILE_UUID</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-          xcodebuild -exportArchive \\
-            -archivePath ../../build/App.xcarchive \\
-            -exportPath ../../build/export \\
-            -exportOptionsPlist ../../ExportOptions.plist
-          find ../../build/export -name "*.ipa" -maxdepth 1 -print -quit | xargs -I {} cp {} ../../app.ipa
+${exportIpaScript()}
 
       - name: Upload IPA to Ferome
         run: |
@@ -1003,44 +1020,22 @@ ${fetchAndInstallCredentialsStep}
           # ENABLE_USER_SCRIPT_SANDBOXING=NO -- Xcode 15+'s script sandbox otherwise blocks
           # the Kotlin/Gradle framework-embed Run Script build phase from reading/writing
           # the files it needs.
+          BUILD_NUMBER="\${{ inputs.build_number }}"
+          if [ -z "$BUILD_NUMBER" ]; then BUILD_NUMBER=1; fi
           xcodebuild archive \\
             "\${PROJECT_FLAGS[@]}" \\
             -scheme "$SCHEME" \\
             -configuration Release \\
-            -archivePath ../../build/App.xcarchive \\
-            CODE_SIGN_STYLE=Manual \\
-            CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
-            DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
-            PROVISIONING_PROFILE="$FEROME_PROFILE_UUID" \\
+            -destination generic/platform=iOS \\
+            -archivePath "$GITHUB_WORKSPACE/build/App.xcarchive" \\
+            CODE_SIGNING_ALLOWED=NO \\
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \\
             ENABLE_USER_SCRIPT_SANDBOXING=NO
 
       - name: Export IPA
         working-directory: project/iosApp
         run: |
-          cat > ../../ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store-connect</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>signingCertificate</key>
-            <string>$FEROME_CODE_SIGN_IDENTITY</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>\${{ inputs.app_identifier }}</key>
-              <string>$FEROME_PROFILE_UUID</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-          xcodebuild -exportArchive \\
-            -archivePath ../../build/App.xcarchive \\
-            -exportPath ../../build/export \\
-            -exportOptionsPlist ../../ExportOptions.plist
-          find ../../build/export -name "*.ipa" -maxdepth 1 -print -quit | xargs -I {} cp {} ../../app.ipa
+${exportIpaScript()}
 
       - name: Upload IPA to Ferome
         run: |
