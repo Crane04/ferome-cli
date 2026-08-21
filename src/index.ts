@@ -67,7 +67,7 @@ program
   .option("--repo <owner/repo>", "GitHub repo to run the workflow in")
   .option("--apple-key-id <id>", "Apple App Store Connect API key ID")
   .option("--scheme <scheme>", "Xcode scheme (Xcode projects only)")
-  .option("--auto-submit", "Submit the built app after a successful build")
+  .option("--auto-submit", "Submit to App Store Connect in the same macOS job after a successful build")
   .action((opts) =>
     buildCommand({
       projectName: opts.projectName,
