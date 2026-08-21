@@ -10,11 +10,13 @@ import {
   findBundleId,
   findXcodeScheme,
   readProjectConfig,
+  resolveFlutterZipLayout,
   saveProjectConfig,
   zipProject,
 } from "../project.js";
 import { triggerBuild, getBuild, listAppleKeys } from "../api.js";
 import { getToken, DASHBOARD_URL } from "../config.js";
+import { runPreflight } from "../preflight.js";
 
 interface BuildOptions {
   projectName?: string;
@@ -116,13 +118,38 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
     console.log(chalk.dim(`Using scheme: ${scheme}`));
   }
 
+  const preflightSpinner = ora("Checking workflow and project...").start();
+  const preflight = await runPreflight({ cwd, type, repo });
+  if (preflight.failures.length > 0) {
+    preflightSpinner.fail("Preflight failed");
+    for (const failure of preflight.failures) {
+      console.error(chalk.red(failure.message));
+    }
+    for (const warning of preflight.warnings) {
+      console.log(chalk.yellow(warning.message));
+    }
+    process.exit(1);
+  }
+  if (preflight.warnings.length > 0) {
+    preflightSpinner.warn("Preflight passed with warnings");
+    for (const warning of preflight.warnings) {
+      console.log(chalk.yellow(warning.message));
+    }
+  } else {
+    preflightSpinner.succeed("Preflight passed");
+  }
+
   // Zip project
   const zipSpinner = ora("Zipping project...").start();
   const tmpDir = os.tmpdir();
   const zipPath = path.join(tmpDir, `ferome-${Date.now()}.zip`);
+  const zipLayout = type === "FLUTTER" ? resolveFlutterZipLayout(cwd) : undefined;
+  if (zipLayout?.appRelPath) {
+    zipSpinner.text = `Zipping ${zipLayout.appRelPath} and path packages...`;
+  }
 
   try {
-    await zipProject(cwd, zipPath);
+    await zipProject(cwd, zipPath, zipLayout);
     const bytes = fs.statSync(zipPath).size;
     const sizeLabel = bytes < 1024 * 1024
       ? `${(bytes / 1024).toFixed(0)} KB`
