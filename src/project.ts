@@ -154,6 +154,127 @@ export function findBundleId(dir: string, type: ProjectType): string | null {
   return null;
 }
 
+export function findGitRoot(startDir: string): string | null {
+  let dir = path.resolve(startDir);
+  while (true) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+export function toPosixPath(p: string): string {
+  return p.split(path.sep).join("/");
+}
+
+export function parsePubspecPathDeps(contents: string): string[] {
+  const deps: string[] = [];
+  const re = /^\s+path:\s*['"]?([^'"\s]+)['"]?\s*$/gm;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(contents)) !== null) {
+    deps.push(match[1]);
+  }
+  return deps;
+}
+
+export function collectFlutterPathDependencies(appDir: string, seen = new Set<string>()): string[] {
+  const absApp = path.resolve(appDir);
+  if (seen.has(absApp)) return [];
+  seen.add(absApp);
+
+  const pubspec = path.join(absApp, "pubspec.yaml");
+  if (!fs.existsSync(pubspec)) return [];
+
+  const relPaths = parsePubspecPathDeps(fs.readFileSync(pubspec, "utf8"));
+  const results: string[] = [];
+
+  for (const rel of relPaths) {
+    const abs = path.resolve(absApp, rel);
+    if (abs === absApp) continue;
+    if (!results.includes(abs)) results.push(abs);
+    for (const nested of collectFlutterPathDependencies(abs, seen)) {
+      if (!results.includes(nested)) results.push(nested);
+    }
+  }
+
+  return results;
+}
+
+export interface FlutterZipLayout {
+  zipRoot: string;
+  appRelPath: string;
+  includeDirs: string[];
+}
+
+export function commonPathAncestor(paths: string[]): string {
+  if (paths.length === 0) {
+    throw new Error("commonPathAncestor requires at least one path");
+  }
+
+  const parts = paths.map((p) => path.resolve(p).split(path.sep));
+  const first = parts[0];
+  let i = 0;
+  while (i < first.length && parts.every((p) => p[i] === first[i])) {
+    i++;
+  }
+
+  if (i === 0) return path.resolve(paths[0]);
+
+  const joined = first.slice(0, i).join(path.sep);
+  return /[A-Za-z]:$/.test(joined) ? `${joined}${path.sep}` : joined;
+}
+
+export function resolveFlutterZipLayout(appDir: string): FlutterZipLayout {
+  const absApp = path.resolve(appDir);
+  const pathDeps = collectFlutterPathDependencies(absApp).filter((dir) => fs.existsSync(dir));
+  const external = pathDeps.filter((dir) => {
+    const rel = path.relative(absApp, dir);
+    return rel.startsWith("..") || path.isAbsolute(rel);
+  });
+
+  if (external.length === 0) {
+    return { zipRoot: absApp, appRelPath: "", includeDirs: [absApp] };
+  }
+
+  const zipRoot = commonPathAncestor([absApp, ...external]);
+  return {
+    zipRoot,
+    appRelPath: path.relative(zipRoot, absApp),
+    includeDirs: [absApp, ...external],
+  };
+}
+
+/** Flutter 3.27+ (current stable) requires iOS 15. */
+export const FLUTTER_STABLE_MIN_IOS = 15;
+
+export function parseIosPlatformVersion(source: string): number | null {
+  const podfile = source.match(/platform\s+:ios\s*,\s*['"]([0-9.]+)['"]/);
+  if (podfile) return Number.parseFloat(podfile[1]);
+  const pbx = source.match(/IPHONEOS_DEPLOYMENT_TARGET\s*=\s*([0-9.]+)/);
+  if (pbx) return Number.parseFloat(pbx[1]);
+  return null;
+}
+
+export function findIosDeploymentTarget(appDir: string): number | null {
+  const podfile = path.join(appDir, "ios", "Podfile");
+  if (fs.existsSync(podfile)) {
+    const version = parseIosPlatformVersion(fs.readFileSync(podfile, "utf8"));
+    if (version != null) return version;
+  }
+
+  const iosDir = path.join(appDir, "ios");
+  if (!fs.existsSync(iosDir)) return null;
+
+  const xcodeproj = fs.readdirSync(iosDir).find((entry) => entry.endsWith(".xcodeproj"));
+  if (!xcodeproj) return null;
+
+  const pbxproj = path.join(iosDir, xcodeproj, "project.pbxproj");
+  if (!fs.existsSync(pbxproj)) return null;
+
+  return parseIosPlatformVersion(fs.readFileSync(pbxproj, "utf8"));
+}
+
 // Falls back to the local git remote when no .ferome config has a saved repo yet
 // (e.g. a fresh clone, or a project type like MAUI that has no package.json to
 // infer anything from in the first place).
@@ -270,7 +391,41 @@ function findXcodeBundleId(dir: string): string | null {
   return match[1].trim().replace(/^"|"$/g, "");
 }
 
-export function zipProject(dir: string, outputPath: string): Promise<void> {
+const ZIP_IGNORE = [
+  "**/node_modules/**",
+  "**/.git/**",
+  "**/.ferome/**",
+  "**/ios/Pods/**",
+  "**/ios/.symlinks/**",
+  "**/ios/Flutter/ephemeral/**",
+  "**/ios/Flutter/Generated.xcconfig",
+  "**/ios/Flutter/flutter_export_environment.sh",
+  "**/ios/Flutter/App.framework/**",
+  "**/ios/Flutter/Flutter.framework/**",
+  "**/ios/Flutter/Flutter.podspec",
+  "**/ios/Flutter/.last_build_id",
+  "**/.dart_tool/**",
+  "**/android/**",
+  "**/linux/**",
+  "**/macos/**",
+  "**/web/**",
+  "**/windows/**",
+  "**/.gradle/**",
+  "**/build/**",
+  "**/.kotlin/**",
+  "**/.expo/**",
+  "**/dist/**",
+  "**/bin/**",
+  "**/obj/**",
+  "**/*.ipa",
+  "**/*.zip",
+];
+
+export function zipProject(dir: string, outputPath: string, layout?: FlutterZipLayout): Promise<void> {
+  const zipRoot = layout?.zipRoot ?? dir;
+  const includeDirs = layout?.includeDirs ?? [dir];
+  const appRelPath = layout?.appRelPath ?? "";
+
   return new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputPath);
     const archive = archiver("zip", { zlib: { level: 6 } });
@@ -280,42 +435,18 @@ export function zipProject(dir: string, outputPath: string): Promise<void> {
 
     archive.pipe(output);
 
-    // Add project files, skip common noise
-    archive.glob("**/*", {
-      cwd: dir,
-      ignore: [
-        "node_modules/**",
-        ".git/**",
-        ".ferome/**",
-        "ios/Pods/**",
-        "ios/.symlinks/**",
-        "ios/Flutter/ephemeral/**",
-        "ios/Flutter/Generated.xcconfig",
-        "ios/Flutter/flutter_export_environment.sh",
-        "ios/Flutter/App.framework/**",
-        "ios/Flutter/Flutter.framework/**",
-        "ios/Flutter/Flutter.podspec",
-        "ios/Flutter/.last_build_id",
-        ".dart_tool/**",
-        "android/**",
-        "linux/**",
-        "macos/**",
-        "web/**",
-        "windows/**",
-        ".gradle/**",
-        "**/build/**",
-        ".kotlin/**",
-        ".expo/**",
-        "dist/**",
-        "build/**",
-        "bin/**",
-        "obj/**",
-        "**/bin/**",
-        "**/obj/**",
-        "*.ipa",
-        "*.zip",
-      ],
-    });
+    const globbed = new Set<string>();
+    for (const absDir of includeDirs) {
+      const rel = toPosixPath(path.relative(zipRoot, absDir));
+      const pattern = rel ? `${rel}/**/*` : "**/*";
+      if (globbed.has(pattern)) continue;
+      globbed.add(pattern);
+      archive.glob(pattern, { cwd: zipRoot, ignore: ZIP_IGNORE });
+    }
+
+    if (appRelPath) {
+      archive.append(`${toPosixPath(appRelPath)}\n`, { name: "FEROME_APP_DIR" });
+    }
 
     archive.finalize();
   });
