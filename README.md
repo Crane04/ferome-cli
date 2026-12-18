@@ -1,12 +1,12 @@
 # ferome
 
-iOS builds for every developer. No Mac required.
+Build and release pipeline for mobile apps. Works from any OS, runs on your own GitHub account.
 
 ```sh
 npm i -g @ferome/cli
 ```
 
-Requires a free account at [ferome.dev](https://ferome.dev) — sign in with GitHub, then:
+Requires a free account at [ferome.dev](https://ferome.dev). Sign in with GitHub, then:
 
 ```sh
 ferome login
@@ -17,8 +17,18 @@ ferome login
 ```sh
 ferome login          # authenticate once
 ferome init            # write the GitHub Actions workflow for this project
-ferome build           # zip, upload, build, and download the signed .ipa
+ferome build           # zip, upload, build, and download the signed build
 ```
+
+## Platforms
+
+| Platform | Status |
+| --- | --- |
+| iOS | Available |
+| Android | Coming soon |
+| OTA updates | Coming soon |
+
+Works with Expo, React Native, Flutter, Swift (native Xcode), .NET MAUI and Kotlin Multiplatform projects.
 
 ## Commands
 
@@ -26,8 +36,8 @@ ferome build           # zip, upload, build, and download the signed .ipa
 | --- | --- |
 | `ferome login` | Authenticate with GitHub |
 | `ferome init` | Detect the project type and write its GitHub Actions workflow |
-| `ferome workflow` | Same as `init` — installs the workflow file |
-| `ferome build` | Trigger an iOS build for the current project |
+| `ferome workflow` | Same as `init`. Installs the workflow file |
+| `ferome build` | Trigger a build for the current project (iOS) |
 | `ferome status <buildId>` | Check the status of a specific build |
 | `ferome builds` | List your recent builds |
 | `ferome projects` | List your Ferome projects |
@@ -42,7 +52,7 @@ Every command below also supports `--help`.
 
 ### `ferome login`
 
-Opens `https://api.ferome.dev/auth/github?cli=1` in your default browser and starts a short-lived local server on `http://localhost:9898` to receive the token GitHub redirects back with. If a browser doesn't open automatically, the URL is printed so you can open it yourself. The flow times out after 2 minutes. On success, the auth token is saved to your OS's standard app-config directory (via the `conf` package) and reused by every other command — no need to log in again per project.
+Opens `https://api.ferome.dev/auth/github?cli=1` in your default browser and starts a short-lived local server on `http://localhost:9898` to receive the token GitHub redirects back with. If a browser doesn't open automatically, the URL is printed so you can open it yourself. The flow times out after 2 minutes. On success, the auth token is saved to your OS's standard app-config directory (via the `conf` package) and reused by every other command. No need to log in again per project.
 
 ### `ferome init` / `ferome workflow`
 
@@ -60,7 +70,7 @@ Detects your project type (see [Project detection](#project-detection)) and writ
 | `--force` | Overwrite an existing Ferome workflow file |
 | `--type <EXPO\|FLUTTER\|REACT_NATIVE\|XCODE>` | Skip auto-detection and set the project type explicitly |
 
-Commit and push the workflow file before running `ferome build` — Ferome dispatches it as a GitHub Actions `workflow_dispatch` run in your own repo.
+Commit and push the workflow file before running `ferome build`. Ferome dispatches it as a GitHub Actions `workflow_dispatch` run in your own repo.
 
 Expo projects also need an Expo access token saved as a GitHub Actions secret. `ferome init` prints the setup steps automatically when it writes an Expo workflow; run `ferome expo token` to see them again anytime.
 
@@ -75,7 +85,7 @@ Zips the current directory, uploads it, and triggers a build on a GitHub Actions
 | `--repo <owner/repo>` | GitHub repo to run the workflow in |
 | `--apple-key-id <id>` | Apple App Store Connect API key ID to sign with |
 | `--scheme <scheme>` | Xcode scheme (Xcode and bare React Native/Flutter projects) |
-| `--auto-submit` | Submit to App Store Connect after a successful build — **Expo projects only**; other project types build and upload the `.ipa` but don't submit |
+| `--auto-submit` | Submit to App Store Connect after a successful build. **Expo projects only**; other project types build and upload the `.ipa` but don't submit |
 
 Any flag you omit is either auto-detected (bundle ID, Xcode scheme), read from the saved project config, or prompted for interactively. If you have more than one saved Apple API key and don't pass `--apple-key-id`, you're prompted to pick one; if you have exactly one, it's used automatically.
 
@@ -105,7 +115,7 @@ ferome keys add \
   --file ~/Downloads/AuthKey_YOUR_KEY_ID.p8
 ```
 
-`--name` is optional — a label shown in `ferome keys list`. Any flag you omit is prompted for interactively.
+`--name` is optional. It's a label shown in `ferome keys list`. Any flag you omit is prompted for interactively.
 
 List, rename, or remove saved keys:
 
@@ -154,4 +164,4 @@ Ferome remembers project settings (bundle ID, repo, scheme, Apple key, project/b
 ferome reset
 ```
 
-This only clears local project settings — it doesn't affect your login, saved Apple API keys, or anything on the server.
+This only clears local project settings. It doesn't affect your login, saved Apple API keys, or anything on the server.

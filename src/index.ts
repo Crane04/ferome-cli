@@ -14,7 +14,7 @@ const program = new Command();
 
 program
   .name("ferome")
-  .description(chalk.bold("iOS builds for every developer. No Mac required."))
+  .description(chalk.bold("Build and release pipeline for mobile apps. Works from any OS."))
   .version(packageJson.version);
 
 program
@@ -61,7 +61,7 @@ expo
 
 program
   .command("build")
-  .description("Trigger an iOS build for the current project")
+  .description("Trigger a build for the current project (iOS)")
   .option("--project-name <name>", "Name to use when creating/updating the Ferome project")
   .option("--bundle-id <id>", "Bundle identifier (e.g. com.yourco.app)")
   .option("--repo <owner/repo>", "GitHub repo to run the workflow in")
