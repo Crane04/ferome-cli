@@ -10,6 +10,17 @@ import { workflowCommand } from "./commands/workflow.js";
 import { resetCommand } from "./commands/reset.js";
 import { expoTokenCommand } from "./commands/expo.js";
 import {
+  envImportCommand,
+  envListCommand,
+  envProfileCreateCommand,
+  envProfileDefaultCommand,
+  envProfileDeleteCommand,
+  envProfileListCommand,
+  envProfileRenameCommand,
+  envSetCommand,
+  envUnsetCommand,
+} from "./commands/env.js";
+import {
   addKeystoreCommand,
   exportKeystoreCommand,
   listKeystoresCommand,
@@ -89,6 +100,93 @@ keystore
   .option("--yes", "Skip the confirmation prompt")
   .action(removeKeystoreCommand);
 
+const env = program
+  .command("env")
+  .description("Manage build-time environment variables and env profiles");
+
+const projectOption = "--project <id>";
+const projectHelp = "Ferome project ID (default: this directory's, created if it has none yet)";
+const platformOption = "--platform <platform>";
+const platformHelp = "ios or android: which app's project to create, if its IDs differ per platform";
+
+env
+  .command("list")
+  .description("Show shared variables and each profile's (secret values are never shown)")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .option("--profile <name>", "Show only this profile")
+  .action(envListCommand);
+
+env
+  .command("set <KEY=VALUE...>")
+  .description("Set variables (a bare KEY prompts for its value). Default target: the default profile")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .option("--profile <name>", "Set in this profile")
+  .option("--shared", "Set in the shared layer, used by every profile")
+  .option("--plain", "Not secret: shown in the dashboard and not masked in build logs")
+  .action(envSetCommand);
+
+env
+  .command("unset <KEY...>")
+  .description("Remove variables. Default target: the default profile")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .option("--profile <name>", "Remove from this profile")
+  .option("--shared", "Remove from the shared layer")
+  .action(envUnsetCommand);
+
+env
+  .command("import <file>")
+  .description("Import every variable in a .env file. Default target: the default profile")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .option("--profile <name>", "Import into this profile")
+  .option("--shared", "Import into the shared layer")
+  .option("--plain", "Import as plain (not secret) values")
+  .action(envImportCommand);
+
+const envProfile = env
+  .command("profile")
+  .description("Manage env profiles (staging, preview, production...)");
+
+envProfile
+  .command("list")
+  .description("List env profiles")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .action(envProfileListCommand);
+
+envProfile
+  .command("create <name>")
+  .description("Create an env profile")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .option("--copy-from <name>", "Start with a copy of another profile's variables")
+  .action(envProfileCreateCommand);
+
+envProfile
+  .command("rename <name> <newName>")
+  .description("Rename an env profile")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .action(envProfileRenameCommand);
+
+envProfile
+  .command("default <name>")
+  .description("Make a profile the default, used by builds without --profile")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .action(envProfileDefaultCommand);
+
+envProfile
+  .command("delete <name>")
+  .description("Delete an env profile and its variables")
+  .option(projectOption, projectHelp)
+  .option(platformOption, platformHelp)
+  .option("--yes", "Skip the confirmation prompt")
+  .action(envProfileDeleteCommand);
+
 const expo = program
   .command("expo")
   .description("Expo helper commands");
@@ -102,6 +200,7 @@ program
   .command("build")
   .description("Trigger an iOS or Android build for the current project")
   .option("--platform <platform>", "ios or android")
+  .option("--profile <name>", "Env profile to build with (default: the project's default profile)")
   .option("--project-name <name>", "Name to use when creating/updating the Ferome project")
   .option("--bundle-id <id>", "iOS bundle identifier (e.g. com.yourco.app)")
   .option("--application-id <id>", "Android application ID (e.g. com.yourco.app)")
@@ -114,6 +213,7 @@ program
     buildCommand({
       projectName: opts.projectName,
       platform: opts.platform,
+      profile: opts.profile,
       bundleId: opts.bundleId,
       applicationId: opts.applicationId,
       format: opts.format,

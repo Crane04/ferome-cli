@@ -49,6 +49,11 @@ Works with Expo, React Native, Flutter, Swift (native Xcode), Kotlin/Java (nativ
 | `ferome keystore list` | List saved Android upload keystores |
 | `ferome keystore export` | Download an app's upload keystore and its passwords |
 | `ferome keystore remove <appId>` | Delete an app's upload keystore from Ferome |
+| `ferome env list` | Show the project's env profiles and variables |
+| `ferome env set KEY=VALUE` | Set build-time environment variables |
+| `ferome env unset KEY` | Remove variables |
+| `ferome env import <file>` | Import a `.env` file |
+| `ferome env profile list\|create\|rename\|default\|delete` | Manage env profiles |
 | `ferome expo token` | Show how to create and save the `EXPO_TOKEN` secret |
 | `ferome reset` | Clear the local `.ferome/config.json` for this project |
 
@@ -88,6 +93,7 @@ Zips the current directory, uploads it, and triggers a build in your own repo's 
 | Flag | Description |
 | --- | --- |
 | `--platform <ios\|android>` | Platform to build. Defaults to the only platform the project has, else the one built last, else prompts |
+| `--profile <name>` | Env profile to build with. Defaults to the project's default profile (see [Environment variables](#environment-variables)) |
 | `--project-name <name>` | Name to use when creating/updating the Ferome project |
 | `--repo <owner/repo>` | GitHub repo to run the workflow in |
 | `--bundle-id <id>` | iOS bundle identifier, e.g. `com.yourco.app` |
@@ -136,6 +142,43 @@ ferome keys list
 ferome keys rename <keyId> "Production team"
 ferome keys remove <keyId>
 ```
+
+## Environment variables
+
+`.env` files are never uploaded with your project. Instead, save build-time variables in Ferome, grouped into env profiles (`production`, `staging`, `preview`, `preproduction`, as many as you need). Each build gets:
+
+- the project's **shared** variables, which go into every build, then
+- its **profile's** variables, which win over a shared variable of the same name.
+
+The workflow writes them to `.env` in the project root (read by Expo, `react-native-config`, `flutter_dotenv` and others) and exports them to the build's environment.
+
+```sh
+ferome env set API_URL=https://api.example.com --plain   # default profile
+ferome env set SENTRY_DSN                                # prompts for the value without echoing it
+ferome env set API_URL=https://staging.example.com --plain --profile staging
+ferome env set APP_NAME=MyApp --plain --shared           # every profile
+ferome env import .env.staging --profile staging
+ferome env list
+```
+
+Variables are **secret** by default: the value is masked in build logs and never shown again by the CLI or dashboard. Pass `--plain` for values that are fine to show. Anything compiled into the app (like `EXPO_PUBLIC_*`) can be read from the finished app whichever you pick, so never put server-only secrets there.
+
+### Profiles
+
+Every project starts with one profile, `production`, as its default.
+
+```sh
+ferome env profile create staging --copy-from production
+ferome env profile default staging     # builds without --profile now use staging
+ferome env profile rename staging stage
+ferome env profile delete preview
+```
+
+`ferome build` without `--profile` always uses the default profile and prints which one it used. The CLI doesn't remember the last profile you built with, so a one-off staging build never carries into the next build. An unknown `--profile` fails the build rather than falling back to the default.
+
+For Expo, if `eas.json` has a build profile with the same name as the Ferome profile, EAS builds with it (as a store build); otherwise with `production`.
+
+The `env` commands work on this directory's project (saved in `.ferome/config.json`). If it has none yet, the first `env` command creates it from the same type, repo and bundle or application ID `ferome build` would use, so you can set variables up before the first build and that build picks them up. If the app's iOS and Android IDs differ, Ferome keeps a project for each: you're asked which one, or pass `--platform`. Pass `--project <id>` to work on any other project (`ferome projects` lists them). Workflows written before env profiles existed don't load variables: run `ferome init --force` to update them.
 
 ## Android signing
 

@@ -174,6 +174,76 @@ const commonInputs = `      project_url:
         type: boolean
         default: false`;
 
+// Loads the build's environment variables from Ferome (the project's shared
+// variables overlaid with the chosen env profile's). Secret values are masked
+// in the log before anything else runs, then every variable is written to
+// project/.env (read by Expo, react-native-config, flutter_dotenv...) and
+// exported to the later steps' environment. With no variables, no .env is
+// written and the build behaves as it did before env profiles existed.
+const loadEnvScript = String.raw`const fs = require("fs");
+const crypto = require("crypto");
+const data = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/ferome_env.json", "utf8"));
+const variables = data.variables || [];
+
+for (const variable of variables) {
+  if (!variable.secret) continue;
+  for (const line of String(variable.value).split(/\r?\n/)) {
+    if (line.trim()) console.log("::add-mask::" + line);
+  }
+}
+
+// Plain values as-is. Anything else in single quotes, or backticks if it has
+// a single quote (dotenv takes both literally), or double quotes with escaped
+// newlines for multi-line values.
+function quote(value) {
+  if (/^[A-Za-z0-9_.\/:@+,=-]*$/.test(value)) return value;
+  if (!/[\r\n]/.test(value)) {
+    if (!value.includes("'")) return "'" + value + "'";
+    if (!value.includes("\x60")) return "\x60" + value + "\x60";
+  }
+  return '"' + value.replace(/"/g, '\\"').replace(/\r?\n/g, "\\n") + '"';
+}
+
+if (variables.length > 0) {
+  fs.writeFileSync("project/.env", variables.map((v) => v.key + "=" + quote(v.value)).join("\n") + "\n");
+}
+
+let exported = "FEROME_ENV_PROFILE=" + (data.profile || "") + "\n";
+for (const variable of variables) {
+  const delimiter = "FEROME_EOF_" + crypto.randomBytes(8).toString("hex");
+  exported += variable.key + "<<" + delimiter + "\n" + variable.value + "\n" + delimiter + "\n";
+}
+fs.appendFileSync(process.env.GITHUB_ENV, exported);
+
+console.log("Env profile: " + (data.profile || "none") + ", " + variables.length + " variable(s)");`;
+
+const loadEnvStep = `      - name: Load Ferome environment variables
+        run: |
+          UPLOAD_URL="\${{ inputs.upload_url }}"
+          BASE_URL=$(echo "$UPLOAD_URL" | sed -E 's#(https?://[^/]+).*#\\1#')
+          curl -f -sS "$BASE_URL/webhook/env?buildId=\${{ inputs.build_id }}" -o "$RUNNER_TEMP/ferome_env.json"
+          node <<'FEROME_JS'
+${loadEnvScript.split("\n").map((line) => (line ? `          ${line}` : "")).join("\n")}
+          FEROME_JS`;
+
+// Inlined into the Expo workflows' eas.json scripts (inside a single-quoted
+// node -e, so no single quotes). Builds with the eas.json build profile named
+// like the Ferome env profile if there is one, else "production", and exports
+// the choice as FEROME_EAS_PROFILE. The profile is forced to a store build,
+// since that's what Ferome signs, and gets the build's variables in its env.
+const selectEasProfileJs = `            function selectEasProfile(easJson) {
+              const ferome = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/ferome_env.json", "utf8"));
+              const name = ferome.profile && easJson.build[ferome.profile] ? ferome.profile : "production";
+              easJson.build[name] ||= {};
+              const easBuild = easJson.build[name];
+              easBuild.distribution = "store";
+              delete easBuild.developmentClient;
+              easBuild.env = { ...(easBuild.env || {}), ...Object.fromEntries((ferome.variables || []).map((v) => [v.key, v.value])) };
+              fs.appendFileSync(process.env.GITHUB_ENV, "FEROME_EAS_PROFILE=" + name + "\\n");
+              console.log("EAS build profile: " + name);
+              return easBuild;
+            }`;
+
 // Bumps CURRENT_PROJECT_VERSION in every project.pbxproj under a raw Xcode project
 // so each dispatch produces a strictly higher CFBundleVersion than the last -- ASC
 // rejects re-uploads of a bundle version it's already seen. Used by the Xcode,
@@ -400,6 +470,8 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${loadEnvStep}
+
       - name: Set build number
         working-directory: project
         run: |
@@ -513,6 +585,7 @@ ${nodeModulesCacheStep("project")}
             const fs = require("fs");
             const path = "eas.json";
             const creds = JSON.parse(fs.readFileSync("/tmp/ios_credentials.json", "utf8"));
+${selectEasProfileJs}
             const easJson = fs.existsSync(path)
               ? JSON.parse(fs.readFileSync(path, "utf8"))
               : {
@@ -523,8 +596,8 @@ ${nodeModulesCacheStep("project")}
                   },
                 };
             easJson.build ||= {};
-            easJson.build.production ||= {};
-            easJson.build.production.ios = { ...(easJson.build.production.ios || {}), credentialsSource: "local" };
+            const easBuild = selectEasProfile(easJson);
+            easBuild.ios = { ...(easBuild.ios || {}), credentialsSource: "local" };
 
             if (process.env.AUTO_SUBMIT === "true" && creds.ascAppId) {
               easJson.submit ||= {};
@@ -548,6 +621,8 @@ ${nodeModulesCacheStep("project")}
           git config user.name "Ferome"
           git config user.email "builds@ferome.local"
           git add -A -- ':!node_modules' ':!.expo' ':!dist' ':!build'
+          # .env is usually gitignored, but the EAS build only sees what's committed here.
+          if [ -f .env ]; then git add -f .env; fi
           git commit -m "Ferome build snapshot" --allow-empty
 
       - name: Build iOS app
@@ -558,7 +633,7 @@ ${nodeModulesCacheStep("project")}
           ASC_API_KEY_ISSUER_ID: \${{ inputs.apple_issuer_id }}
           ASC_API_KEY_PATH: ../private_keys/AuthKey_\${{ inputs.apple_api_key_id }}.p8
         run: |
-          eas build --platform ios --local --non-interactive --output ../app.ipa
+          eas build --platform ios --profile "$FEROME_EAS_PROFILE" --local --non-interactive --output ../app.ipa
 
       - name: Upload IPA to Ferome
         run: |
@@ -650,6 +725,8 @@ jobs:
         run: |
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
+
+${loadEnvStep}
 
 ${setBuildNumberStep("project")}
 
@@ -769,6 +846,8 @@ jobs:
         run: |
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
+
+${loadEnvStep}
 
       - name: Set build number
         working-directory: project
@@ -915,6 +994,8 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${loadEnvStep}
+
 ${setBuildNumberStep("project/ios")}
 
       - name: Set up Node
@@ -1057,6 +1138,8 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${loadEnvStep}
+
       - name: Detect MAUI project file and iOS target framework
         id: detect
         run: |
@@ -1183,6 +1266,8 @@ jobs:
         run: |
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
+
+${loadEnvStep}
 
 ${setBuildNumberStep("project/iosApp")}
 
@@ -1366,7 +1451,9 @@ const androidStartSteps = `${notifyStep("Notify Ferome started", "started")}
       - name: Download project
         run: |
           curl -L "\${{ inputs.project_url }}" -o project.zip
-          unzip -q project.zip -d project`;
+          unzip -q project.zip -d project
+
+${loadEnvStep}`;
 
 const setUpJavaStep = `      - name: Set up JDK
         uses: actions/setup-java@v4
@@ -1671,10 +1758,11 @@ ${fetchAndroidCredentialsStep}
             const easJson = fs.existsSync(path)
               ? JSON.parse(fs.readFileSync(path, "utf8"))
               : { build: { production: {} } };
+${selectEasProfileJs}
             easJson.build ||= {};
-            easJson.build.production ||= {};
-            easJson.build.production.android = {
-              ...(easJson.build.production.android || {}),
+            const easBuild = selectEasProfile(easJson);
+            easBuild.android = {
+              ...(easBuild.android || {}),
               credentialsSource: "local",
               buildType: process.env.OUTPUT_FORMAT === "apk" ? "apk" : "app-bundle",
             };
@@ -1688,6 +1776,8 @@ ${fetchAndroidCredentialsStep}
           git config user.name "Ferome"
           git config user.email "builds@ferome.local"
           git add -A -- ':!node_modules' ':!.expo' ':!dist' ':!build'
+          # .env is usually gitignored, but the EAS build only sees what's committed here.
+          if [ -f .env ]; then git add -f .env; fi
           git commit -m "Ferome build snapshot" --allow-empty
 
       - name: Build \${{ inputs.output_format }}
@@ -1695,7 +1785,7 @@ ${fetchAndroidCredentialsStep}
         env:
           EXPO_TOKEN: \${{ secrets.EXPO_TOKEN }}
         run: |
-          eas build --platform android --profile production --local --non-interactive --output "../app.\${{ inputs.output_format }}"`);
+          eas build --platform android --profile "$FEROME_EAS_PROFILE" --local --non-interactive --output "../app.\${{ inputs.output_format }}"`);
 
 const mauiAndroidWorkflow = androidWorkflow("MAUI", 60, `      - name: Detect MAUI project file and Android target framework
         id: detect

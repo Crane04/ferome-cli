@@ -40,6 +40,9 @@ export async function statusCommand(buildId: string): Promise<void> {
     if (build.buildNumber != null) {
       console.log(`Build #: ${build.buildNumber}`);
     }
+    if (build.envProfileName) {
+      console.log(`Profile: ${build.envProfileName}`);
+    }
     console.log(`Created: ${new Date(build.createdAt).toLocaleString()}`);
 
     if (build.githubRunUrl) {

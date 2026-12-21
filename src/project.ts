@@ -227,6 +227,14 @@ export function findBundleId(dir: string, type: ProjectType): string | null {
   return null;
 }
 
+// Accepts owner/repo, a github.com URL or an SSH remote, and returns owner/repo.
+export function normalizeGitHubRepo(input: string): string {
+  const trimmed = input.trim();
+  const withoutProtocol = trimmed.replace(/^https?:\/\//, "").replace(/^git@github\.com:/, "github.com/");
+  const withoutHost = withoutProtocol.replace(/^github\.com\//, "");
+  return withoutHost.replace(/\.git$/, "").replace(/^\/+|\/+$/g, "");
+}
+
 // Falls back to the local git remote when no .ferome config has a saved repo yet
 // (e.g. a fresh clone, or a project type like MAUI that has no package.json to
 // infer anything from in the first place).
