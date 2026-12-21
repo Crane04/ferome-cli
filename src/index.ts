@@ -26,6 +26,12 @@ import {
   listKeystoresCommand,
   removeKeystoreCommand,
 } from "./commands/keystore.js";
+import {
+  updateCommand,
+  updatesListCommand,
+  updatesRepublishCommand,
+  updatesRollbackCommand,
+} from "./commands/update.js";
 
 const program = new Command();
 
@@ -223,6 +229,37 @@ program
       autoSubmit: opts.autoSubmit,
     })
   );
+
+program
+  .command("update")
+  .description("Publish an over-the-air update of your Expo app's JavaScript and assets")
+  .option("--profile <name>", "Env profile (and update channel) to publish to (default: the project's default profile)")
+  .option("-m, --message <message>", "Short description of the update")
+  .option("--platform <platform>", "ios, android or all (default: all)")
+  .option("--no-wait", "Return once the update has started instead of waiting for it to publish")
+  .action((opts) => updateCommand({ profile: opts.profile, message: opts.message, platform: opts.platform, wait: opts.wait }));
+
+const updates = program
+  .command("updates")
+  .description("List, roll back and republish over-the-air updates");
+
+updates
+  .command("list")
+  .description("List this app's updates; the live one on each channel is marked LIVE")
+  .option("--profile <name>", "Only this channel")
+  .action((opts) => updatesListCommand({ profile: opts.profile }));
+
+updates
+  .command("rollback")
+  .description("Undo the live update on a channel")
+  .option("--profile <name>", "Channel to roll back (default: the project's default profile)")
+  .option("-y, --yes", "Don't ask for confirmation")
+  .action((opts) => updatesRollbackCommand({ profile: opts.profile, yes: opts.yes }));
+
+updates
+  .command("republish <updateId>")
+  .description("Make an older update live again on its channel")
+  .action(updatesRepublishCommand);
 
 program
   .command("init")

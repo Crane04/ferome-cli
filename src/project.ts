@@ -514,7 +514,14 @@ const ANDROID_ZIP_IGNORES = [
   "**/.externalNativeBuild/**",
 ];
 
-export function zipProject(dir: string, outputPath: string, platform: Platform = "ios"): Promise<void> {
+// Both platforms' native projects, minus their build outputs: an over-the-air
+// update's runtime version can depend on either.
+const ALL_PLATFORMS_ZIP_IGNORES = [
+  ...IOS_ZIP_IGNORES.filter((pattern) => pattern !== "android/**"),
+  ...ANDROID_ZIP_IGNORES.filter((pattern) => pattern !== "ios/**" && pattern !== "iosApp/**"),
+];
+
+export function zipProject(dir: string, outputPath: string, platform: Platform | "all" = "ios"): Promise<void> {
   return new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputPath);
     const archive = archiver("zip", { zlib: { level: 6 } });
@@ -527,7 +534,10 @@ export function zipProject(dir: string, outputPath: string, platform: Platform =
     // Add project files, skip common noise
     archive.glob("**/*", {
       cwd: dir,
-      ignore: [...COMMON_ZIP_IGNORES, ...(platform === "android" ? ANDROID_ZIP_IGNORES : IOS_ZIP_IGNORES)],
+      ignore: [
+        ...COMMON_ZIP_IGNORES,
+        ...(platform === "all" ? ALL_PLATFORMS_ZIP_IGNORES : platform === "android" ? ANDROID_ZIP_IGNORES : IOS_ZIP_IGNORES),
+      ],
     });
 
     archive.finalize();
