@@ -1,49 +1,79 @@
 import chalk from "chalk";
 import fs from "fs";
 import path from "path";
-import { detectProjectType, ProjectType, readProjectConfig } from "../project.js";
+import { detectProjectType, Platform, ProjectType, readProjectConfig, supportedPlatforms } from "../project.js";
 
 interface WorkflowOptions {
   force?: boolean;
   type?: ProjectType;
+  platform?: string;
 }
 
-const WORKFLOW_FILES: Record<Exclude<ProjectType, "UNKNOWN">, string> = {
-  EXPO: "expo-ios-build.yml",
-  XCODE: "xcode-ios-build.yml",
-  FLUTTER: "flutter-ios-build.yml",
-  REACT_NATIVE: "react-native-ios-build.yml",
-  MAUI: "maui-ios-build.yml",
-  KMP: "kmp-ios-build.yml",
+type KnownProjectType = Exclude<ProjectType, "UNKNOWN">;
+
+// Must stay in step with ferome-server/src/lib/workflows.ts, which dispatches them.
+const WORKFLOW_FILES: Record<Platform, Partial<Record<KnownProjectType, string>>> = {
+  ios: {
+    EXPO: "expo-ios-build.yml",
+    XCODE: "xcode-ios-build.yml",
+    FLUTTER: "flutter-ios-build.yml",
+    REACT_NATIVE: "react-native-ios-build.yml",
+    MAUI: "maui-ios-build.yml",
+    KMP: "kmp-ios-build.yml",
+  },
+  android: {
+    EXPO: "expo-android-build.yml",
+    FLUTTER: "flutter-android-build.yml",
+    REACT_NATIVE: "react-native-android-build.yml",
+    MAUI: "maui-android-build.yml",
+    KMP: "kmp-android-build.yml",
+    GRADLE: "gradle-android-build.yml",
+  },
 };
+
+const PLATFORM_LABEL: Record<Platform, string> = { ios: "iOS", android: "Android" };
+
+export function workflowFileFor(type: KnownProjectType, platform: Platform): string | undefined {
+  return WORKFLOW_FILES[platform][type];
+}
 
 export function workflowCommand(opts: WorkflowOptions): void {
   const cwd = process.cwd();
   const type = resolveProjectType(cwd, opts.type);
 
   if (type === "UNKNOWN") {
-    console.error(chalk.red("Could not detect project type. Run this from an Expo, Flutter, React Native, .NET MAUI, Kotlin Multiplatform, or Xcode project, or pass --type EXPO/FLUTTER/REACT_NATIVE/MAUI/KMP/XCODE."));
+    console.error(chalk.red("Could not detect project type. Run this from an Expo, Flutter, React Native, .NET MAUI, Kotlin Multiplatform, Xcode or Android (Gradle) project, or pass --type EXPO/FLUTTER/REACT_NATIVE/MAUI/KMP/XCODE/GRADLE."));
     process.exit(1);
   }
 
+  const platforms = resolvePlatforms(cwd, type, opts.platform);
   const workflowsDir = path.join(cwd, ".github", "workflows");
-  const filename = WORKFLOW_FILES[type];
-  const workflowPath = path.join(workflowsDir, filename);
+  fs.mkdirSync(workflowsDir, { recursive: true });
 
-  if (fs.existsSync(workflowPath) && !opts.force) {
-    console.error(chalk.red(`Workflow already exists: ${path.relative(cwd, workflowPath)}`));
-    console.log(chalk.dim("Run with --force to overwrite it."));
+  let created = 0;
+  for (const platform of platforms) {
+    const workflowPath = path.join(workflowsDir, workflowFileFor(type, platform)!);
+    const relativePath = path.relative(cwd, workflowPath);
+
+    if (fs.existsSync(workflowPath) && !opts.force) {
+      console.log(chalk.yellow(`${PLATFORM_LABEL[platform]} workflow already exists: ${relativePath}`));
+      continue;
+    }
+
+    fs.writeFileSync(workflowPath, workflowTemplate(type, platform), "utf8");
+    console.log(chalk.green(`Created ${relativePath}`));
+    created++;
+  }
+
+  if (created === 0) {
+    console.log(chalk.dim("Run with --force to overwrite."));
     process.exit(1);
   }
 
-  fs.mkdirSync(workflowsDir, { recursive: true });
-  fs.writeFileSync(workflowPath, workflowTemplate(type), "utf8");
-
-  console.log(chalk.green(`Created ${path.relative(cwd, workflowPath)}`));
   if (type === "EXPO") {
     printExpoTokenSetup(cwd);
   }
-  console.log(chalk.dim("Commit and push this workflow file before running ferome build."));
+  console.log(chalk.dim("Commit and push the workflow files before running ferome build."));
 }
 
 function resolveProjectType(dir: string, optionType?: ProjectType): ProjectType {
@@ -51,13 +81,47 @@ function resolveProjectType(dir: string, optionType?: ProjectType): ProjectType 
   return detectProjectType(dir);
 }
 
-function workflowTemplate(type: Exclude<ProjectType, "UNKNOWN">): string {
+function resolvePlatforms(dir: string, type: KnownProjectType, optionPlatform?: string): Platform[] {
+  const withTemplate = (["ios", "android"] as Platform[]).filter((platform) => workflowFileFor(type, platform));
+
+  if (optionPlatform && optionPlatform.toLowerCase() !== "all") {
+    const platform = optionPlatform.toLowerCase();
+    if (platform !== "ios" && platform !== "android") {
+      console.error(chalk.red(`Unknown platform "${optionPlatform}". Use ios, android or all.`));
+      process.exit(1);
+    }
+    if (!withTemplate.includes(platform)) {
+      console.error(chalk.red(`${type} projects can't be built for ${PLATFORM_LABEL[platform]}.`));
+      process.exit(1);
+    }
+    return [platform];
+  }
+
+  // Default: every platform this project has a native project for. A project
+  // whose layout detection doesn't recognise (e.g. --type passed explicitly)
+  // gets every platform its type supports.
+  const detected = supportedPlatforms(dir, type).filter((platform) => withTemplate.includes(platform));
+  return detected.length > 0 ? detected : withTemplate;
+}
+
+export function workflowTemplate(type: KnownProjectType, platform: Platform): string {
+  if (platform === "android") {
+    if (type === "EXPO") return expoAndroidWorkflow;
+    if (type === "FLUTTER") return flutterAndroidWorkflow;
+    if (type === "REACT_NATIVE") return reactNativeAndroidWorkflow;
+    if (type === "MAUI") return mauiAndroidWorkflow;
+    if (type === "KMP") return gradleAndroidWorkflow("Kotlin Multiplatform");
+    if (type === "GRADLE") return gradleAndroidWorkflow("Gradle");
+    throw new Error(`No Android workflow for ${type}`);
+  }
+
   if (type === "EXPO") return expoWorkflow;
   if (type === "FLUTTER") return flutterWorkflow;
   if (type === "REACT_NATIVE") return reactNativeWorkflow;
   if (type === "MAUI") return mauiWorkflow;
   if (type === "KMP") return kmpWorkflow;
-  return xcodeWorkflow;
+  if (type === "XCODE") return xcodeWorkflow;
+  throw new Error(`No iOS workflow for ${type}`);
 }
 
 function printExpoTokenSetup(dir: string): void {
@@ -96,6 +160,9 @@ const commonInputs = `      project_url:
       build_id:
         required: true
         type: string
+      build_number:
+        required: true
+        type: string
       callback_url:
         required: true
         type: string
@@ -106,6 +173,110 @@ const commonInputs = `      project_url:
         required: false
         type: boolean
         default: false`;
+
+// Bumps CURRENT_PROJECT_VERSION in every project.pbxproj under a raw Xcode project
+// so each dispatch produces a strictly higher CFBundleVersion than the last -- ASC
+// rejects re-uploads of a bundle version it's already seen. Used by the Xcode,
+// React Native, and Kotlin Multiplatform workflows, which all archive a plain
+// .xcodeproj/.xcworkspace with xcodebuild directly (Flutter and Expo set their
+// build number through pubspec.yaml/app.json instead, upstream of Xcode).
+function setBuildNumberStep(workingDirectory: string): string {
+  return `      - name: Set build number
+        working-directory: ${workingDirectory}
+        run: |
+          PBXPROJS=$(find . -name "project.pbxproj" -not -path "*/Pods/*")
+          if [ -z "$PBXPROJS" ]; then
+            echo "Could not find a project.pbxproj under ${workingDirectory}"
+            exit 1
+          fi
+          echo "$PBXPROJS" | while IFS= read -r pbxproj; do
+            sed -i '' -E "s/CURRENT_PROJECT_VERSION = [^;]+;/CURRENT_PROJECT_VERSION = \${{ inputs.build_number }};/g" "$pbxproj"
+          done
+          # Some Info.plist files hardcode CFBundleVersion as a literal instead of
+          # referencing $(CURRENT_PROJECT_VERSION), in which case the pbxproj edit
+          # above never reaches the archived binary -- force it directly here too so
+          # the .ipa's actual bundle version always matches what was just set above.
+          find . -name "Info.plist" -not -path "*/Pods/*" | while IFS= read -r plist; do
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion \${{ inputs.build_number }}" "$plist" 2>/dev/null || true
+          done`;
+}
+
+// Caches installed dependencies keyed on their lockfile so unchanged dependency
+// trees skip the network install on the next run. All four keep a restore-keys
+// fallback (most-recent cache for the OS, ignoring the hash) so a lockfile bump
+// still gets a warm starting point instead of a fully cold cache.
+function nodeModulesCacheStep(workingDirectory: string): string {
+  return `      - name: Cache node modules
+        uses: actions/cache@v4
+        with:
+          path: ${workingDirectory}/node_modules
+          key: \${{ runner.os }}-node-\${{ hashFiles('${workingDirectory}/package-lock.json', '${workingDirectory}/yarn.lock') }}
+          restore-keys: |
+            \${{ runner.os }}-node-`;
+}
+
+function cocoaPodsCacheStep(iosDirectory: string): string {
+  return `      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: ${iosDirectory}/Pods
+          key: \${{ runner.os }}-pods-\${{ hashFiles('${iosDirectory}/Podfile.lock') }}
+          restore-keys: |
+            \${{ runner.os }}-pods-`;
+}
+
+function flutterPubCacheStep(projectDirectory: string): string {
+  return `      - name: Cache Flutter pub packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            ${projectDirectory}/.dart_tool
+          key: \${{ runner.os }}-pub-\${{ hashFiles('${projectDirectory}/pubspec.lock') }}
+          restore-keys: |
+            \${{ runner.os }}-pub-`;
+}
+
+function gradleCacheStep(projectDirectory: string): string {
+  return `      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: \${{ runner.os }}-gradle-\${{ hashFiles('${projectDirectory}/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            \${{ runner.os }}-gradle-`;
+}
+
+// Swift Package Manager checkouts, keyed on any Package.resolved in the project
+// (path/name varies with the .xcodeproj/.xcworkspace, so this globs for it rather
+// than hardcoding a location). Paired with a matching -clonedSourcePackagesDirPath
+// on the xcodebuild invocation below, which forces SPM to check packages out into
+// this fixed, cacheable path instead of an unpredictable DerivedData subfolder.
+function spmCacheStep(): string {
+  return `      - name: Cache Swift Package Manager packages
+        uses: actions/cache@v4
+        with:
+          path: .spm-cache
+          key: \${{ runner.os }}-spm-\${{ hashFiles('project/**/Package.resolved') }}
+          restore-keys: |
+            \${{ runner.os }}-spm-`;
+}
+
+// No packages.lock.json in this template, so every .csproj's PackageReference
+// list is the next-best proxy for a NuGet lockfile -- it's what actually pins
+// (or floats) the restored package versions.
+function nugetCacheStep(): string {
+  return `      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: \${{ runner.os }}-nuget-\${{ hashFiles('project/**/*.csproj') }}
+          restore-keys: |
+            \${{ runner.os }}-nuget-`;
+}
 
 // Fetches the Distribution Certificate + Provisioning Profile Ferome auto-provisions
 // via Apple's App Store Connect API, and imports them into a temporary Keychain so
@@ -229,10 +400,27 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+      - name: Set build number
+        working-directory: project
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = "app.json";
+            const json = JSON.parse(fs.readFileSync(path, "utf8"));
+            json.expo ||= {};
+            json.expo.ios ||= {};
+            json.expo.ios.buildNumber = process.env.BUILD_NUMBER;
+            fs.writeFileSync(path, JSON.stringify(json, null, 2));
+          '
+        env:
+          BUILD_NUMBER: \${{ inputs.build_number }}
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
+
+${nodeModulesCacheStep("project")}
 
       - name: Install dependencies
         working-directory: project
@@ -463,6 +651,8 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${setBuildNumberStep("project")}
+
       - name: Write Apple API key
         run: |
           mkdir -p private_keys
@@ -471,6 +661,8 @@ jobs:
           APPLE_API_KEY_CONTENT: \${{ inputs.apple_api_key_content }}
 
 ${fetchAndInstallCredentialsStep}
+
+${spmCacheStep()}
 
       - name: Build archive
         working-directory: project
@@ -484,6 +676,7 @@ ${fetchAndInstallCredentialsStep}
             -scheme "$SCHEME" \\
             -configuration Release \\
             -archivePath ../build/App.xcarchive \\
+            -clonedSourcePackagesDirPath ../.spm-cache \\
             CODE_SIGN_STYLE=Manual \\
             CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
             DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
@@ -577,14 +770,27 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+      - name: Set build number
+        working-directory: project
+        run: |
+          # pubspec.yaml's version line is "<version>+<build number>" (e.g. 1.0.0+1) --
+          # flutter pub get reads this to generate ios/Flutter/Generated.xcconfig's
+          # FLUTTER_BUILD_NUMBER, which is what CURRENT_PROJECT_VERSION resolves to
+          # in the Xcode build below.
+          sed -i '' -E "s/^(version: *[0-9]+\\.[0-9]+\\.[0-9]+)\\+[0-9]+\$/\\1+\${{ inputs.build_number }}/" pubspec.yaml
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
 
+${flutterPubCacheStep("project")}
+
       - name: Install Flutter dependencies
         working-directory: project
         run: flutter pub get
+
+${cocoaPodsCacheStep("project/ios")}
 
       - name: Install CocoaPods dependencies
         working-directory: project/ios
@@ -709,14 +915,20 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${setBuildNumberStep("project/ios")}
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
+${nodeModulesCacheStep("project")}
+
       - name: Install dependencies
         working-directory: project
         run: npm ci || npm install
+
+${cocoaPodsCacheStep("project/ios")}
 
       - name: Install CocoaPods dependencies
         working-directory: project/ios
@@ -730,6 +942,8 @@ jobs:
           APPLE_API_KEY_CONTENT: \${{ inputs.apple_api_key_content }}
 
 ${fetchAndInstallCredentialsStep}
+
+${spmCacheStep()}
 
       - name: Build archive
         working-directory: project/ios
@@ -749,6 +963,7 @@ ${fetchAndInstallCredentialsStep}
             -scheme "$SCHEME" \\
             -configuration Release \\
             -archivePath ../../build/App.xcarchive \\
+            -clonedSourcePackagesDirPath ../../.spm-cache \\
             CODE_SIGN_STYLE=Manual \\
             CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
             DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
@@ -864,6 +1079,13 @@ jobs:
           echo "tfm=$TFM" >> "$GITHUB_OUTPUT"
           echo "dotnet_version=\${DOTNET_MAJOR}.0.x" >> "$GITHUB_OUTPUT"
 
+      - name: Set build number
+        run: |
+          CSPROJ="\${{ steps.detect.outputs.csproj }}"
+          sed -i '' -E "s/(<ApplicationVersion[^>]*>)[^<]+(<\\/ApplicationVersion>)/\\1\${{ inputs.build_number }}\\2/g" "$CSPROJ"
+
+${nugetCacheStep()}
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -962,11 +1184,15 @@ jobs:
           curl -L "\${{ inputs.project_url }}" -o project.zip
           unzip -q project.zip -d project
 
+${setBuildNumberStep("project/iosApp")}
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+${gradleCacheStep("project")}
 
       - name: Make Gradle wrapper executable
         working-directory: project
@@ -980,6 +1206,8 @@ jobs:
           APPLE_API_KEY_CONTENT: \${{ inputs.apple_api_key_content }}
 
 ${fetchAndInstallCredentialsStep}
+
+${spmCacheStep()}
 
       - name: Build archive
         working-directory: project/iosApp
@@ -1008,6 +1236,7 @@ ${fetchAndInstallCredentialsStep}
             -scheme "$SCHEME" \\
             -configuration Release \\
             -archivePath ../../build/App.xcarchive \\
+            -clonedSourcePackagesDirPath ../../.spm-cache \\
             CODE_SIGN_STYLE=Manual \\
             CODE_SIGN_IDENTITY="$FEROME_CODE_SIGN_IDENTITY" \\
             DEVELOPMENT_TEAM="$FEROME_TEAM_ID" \\
@@ -1074,3 +1303,467 @@ ${submitToAppStoreConnectSteps}
           CALLBACK_URL: \${{ inputs.callback_url }}
           BUILD_ID: \${{ inputs.build_id }}
 `;
+
+// ---------------------------------------------------------------------------
+// Android
+//
+// Every Android workflow runs on ubuntu-latest, which ships the Android SDK,
+// NDK and licences preinstalled, and signs with the upload keystore Ferome
+// keeps for the app's application ID (uploaded with `ferome keystore add`, or
+// generated on the first build). The keystore is pulled from Ferome at build
+// time, like the iOS credentials, rather than passed as a dispatch input.
+// ---------------------------------------------------------------------------
+
+const androidInputs = `      project_url:
+        required: true
+        type: string
+      app_identifier:
+        required: true
+        type: string
+      output_format:
+        description: aab (Google Play) or apk (direct install)
+        required: false
+        type: string
+        default: aab
+      build_id:
+        required: true
+        type: string
+      build_number:
+        required: true
+        type: string
+      callback_url:
+        required: true
+        type: string
+      upload_url:
+        required: true
+        type: string`;
+
+function notifyStep(name: string, status: string, condition?: string): string {
+  return `      - name: ${name}${condition ? `
+        if: ${condition}` : ""}
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" \\
+            -H "Content-Type: application/json" \\
+            -d "$(printf '{"build_id":"%s","status":"${status}","run_id":"%s"}' "$BUILD_ID" "$GITHUB_RUN_ID")"
+        env:
+          CALLBACK_URL: \${{ inputs.callback_url }}
+          BUILD_ID: \${{ inputs.build_id }}`;
+}
+
+// Fails fast on anything but aab/apk, since the value ends up in file names
+// and Gradle task names below.
+const androidStartSteps = `${notifyStep("Notify Ferome started", "started")}
+
+      - name: Check output format
+        run: |
+          case "$OUTPUT_FORMAT" in
+            aab|apk) ;;
+            *) echo "output_format must be aab or apk, got: $OUTPUT_FORMAT"; exit 1 ;;
+          esac
+        env:
+          OUTPUT_FORMAT: \${{ inputs.output_format }}
+
+      - name: Download project
+        run: |
+          curl -L "\${{ inputs.project_url }}" -o project.zip
+          unzip -q project.zip -d project`;
+
+const setUpJavaStep = `      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"`;
+
+// Writes the keystore to the runner's temp dir and exports its path, alias and
+// passwords (masked) as FEROME_* env vars for the steps after it.
+const fetchAndroidCredentialsStep = `      - name: Fetch Android signing credentials
+        run: |
+          UPLOAD_URL="\${{ inputs.upload_url }}"
+          BASE_URL=$(echo "$UPLOAD_URL" | sed -E 's#(https?://[^/]+).*#\\1#')
+          CREDENTIALS="$RUNNER_TEMP/android_credentials.json"
+          curl -f -sS "$BASE_URL/webhook/android-credentials?buildId=\${{ inputs.build_id }}" -o "$CREDENTIALS"
+
+          STORE_PASSWORD=$(jq -r .storePassword "$CREDENTIALS")
+          KEY_PASSWORD=$(jq -r .keyPassword "$CREDENTIALS")
+          echo "::add-mask::$STORE_PASSWORD"
+          echo "::add-mask::$KEY_PASSWORD"
+
+          KEYSTORE_PATH="$RUNNER_TEMP/ferome-upload.keystore"
+          jq -r .keystoreBase64 "$CREDENTIALS" | base64 --decode > "$KEYSTORE_PATH"
+          KEY_ALIAS=$(jq -r .keyAlias "$CREDENTIALS")
+          rm "$CREDENTIALS"
+
+          {
+            echo "FEROME_KEYSTORE_PATH=$KEYSTORE_PATH"
+            echo "FEROME_KEYSTORE_PASSWORD=$STORE_PASSWORD"
+            echo "FEROME_KEY_ALIAS=$KEY_ALIAS"
+            echo "FEROME_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"`;
+
+// The Android Gradle Plugin's injected signing properties (what Android Studio's
+// "Generate Signed Bundle" uses) take precedence over the project's own release
+// signingConfig, so the build signs with the Ferome keystore whatever
+// build.gradle says, including Flutter's default of signing release with the
+// debug key. They go in the Gradle user home so they reach every Gradle build
+// on the runner, including the one flutter build starts itself.
+const configureGradleSigningStep = `      - name: Configure Gradle signing
+        run: |
+          # gradle.properties is a Java properties file: backslashes need escaping.
+          escape() { printf '%s' "$1" | sed 's/\\\\/\\\\\\\\/g'; }
+          mkdir -p ~/.gradle
+          {
+            echo ""
+            echo "android.injected.signing.store.file=$(escape "$FEROME_KEYSTORE_PATH")"
+            echo "android.injected.signing.store.password=$(escape "$FEROME_KEYSTORE_PASSWORD")"
+            echo "android.injected.signing.key.alias=$(escape "$FEROME_KEY_ALIAS")"
+            echo "android.injected.signing.key.password=$(escape "$FEROME_KEY_PASSWORD")"
+          } >> ~/.gradle/gradle.properties`;
+
+// Rewrites a literal versionCode in the app module's Gradle file(s) found under
+// searchDir. A versionCode computed in code (e.g. read from a version catalog)
+// is left alone with a warning rather than failing the build.
+function setGradleVersionCodeStep(searchDir: string, maxDepth: number): string {
+  return `      - name: Set versionCode
+        working-directory: ${searchDir}
+        run: |
+          UPDATED=0
+          while IFS= read -r file; do
+            if grep -qE '^[[:space:]]*versionCode[[:space:]]*=?[[:space:]]*[0-9]+' "$file"; then
+              sed -i -E 's/^([[:space:]]*versionCode[[:space:]]*=?[[:space:]]*)[0-9]+/\\1'"$BUILD_NUMBER"'/' "$file"
+              echo "Set versionCode $BUILD_NUMBER in $file"
+              UPDATED=1
+            fi
+          done < <(find . -maxdepth ${maxDepth} \\( -name build.gradle -o -name build.gradle.kts \\) -not -path "*/build/*" -not -path "*/node_modules/*" -not -path "./iosApp/*")
+          if [ "$UPDATED" = 0 ]; then
+            echo "::warning::No literal versionCode found in the app's build.gradle(.kts), so the build keeps the project's own. Google Play rejects an upload whose versionCode isn't higher than the last one."
+          fi
+        env:
+          BUILD_NUMBER: \${{ inputs.build_number }}`;
+}
+
+// Runs bundleRelease (aab) or assembleRelease (apk) with the project's own
+// Gradle wrapper, then copies the signed release output to app.<format>.
+function gradleBuildSteps(workingDirectory: string): string {
+  return `      - name: Build \${{ inputs.output_format }}
+        working-directory: ${workingDirectory}
+        run: |
+          chmod +x gradlew
+          if [ "$OUTPUT_FORMAT" = "apk" ]; then TASK=assembleRelease; else TASK=bundleRelease; fi
+          ./gradlew "$TASK" --no-daemon --stacktrace
+        env:
+          OUTPUT_FORMAT: \${{ inputs.output_format }}
+
+      - name: Collect \${{ inputs.output_format }}
+        working-directory: ${workingDirectory}
+        run: |
+          if [ "$OUTPUT_FORMAT" = "apk" ]; then
+            OUTPUTS=$(find . -path "*/build/outputs/apk/*" -name "*.apk" -not -name "*-unsigned.apk" -not -path "*/debug/*" | sort)
+          else
+            OUTPUTS=$(find . -path "*/build/outputs/bundle/*" -name "*.aab" -not -path "*/debug/*" | sort)
+          fi
+          if [ -z "$OUTPUTS" ]; then
+            echo "The build finished but no release .$OUTPUT_FORMAT was found under build/outputs/."
+            exit 1
+          fi
+          if [ "$(echo "$OUTPUTS" | wc -l)" -gt 1 ]; then
+            echo "::warning::Found more than one release .$OUTPUT_FORMAT (product flavors or several app modules); using the first:"
+            echo "$OUTPUTS"
+          fi
+          OUTPUT=$(echo "$OUTPUTS" | head -1)
+          echo "Using $OUTPUT"
+          cp "$OUTPUT" "$GITHUB_WORKSPACE/app.$OUTPUT_FORMAT"
+        env:
+          OUTPUT_FORMAT: \${{ inputs.output_format }}`;
+}
+
+const androidFinishSteps = `      - name: Upload build to Ferome
+        run: |
+          curl -f -sS -X POST "\${{ inputs.upload_url }}" -F "artifact=@app.\${{ inputs.output_format }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-\${{ inputs.build_id }}
+          path: app.\${{ inputs.output_format }}
+
+${notifyStep("Notify Ferome success", "success", "success()")}
+
+${notifyStep("Notify Ferome failure", "failed", "failure() || cancelled()")}`;
+
+function androidWorkflow(name: string, timeoutMinutes: number, steps: string): string {
+  return `name: Ferome ${name} Android Build
+
+"on":
+  workflow_dispatch:
+    inputs:
+${androidInputs}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${timeoutMinutes}
+
+    steps:
+${androidStartSteps}
+
+${steps}
+
+${androidFinishSteps}
+`;
+}
+
+// Native Android and Kotlin Multiplatform: a Gradle root with the app module
+// one level down (app/, composeApp/, androidApp/ ...).
+function gradleAndroidWorkflow(name: string): string {
+  return androidWorkflow(name, 45, `${setGradleVersionCodeStep("project", 2)}
+
+${setUpJavaStep}
+
+${gradleCacheStep("project")}
+
+${fetchAndroidCredentialsStep}
+
+${configureGradleSigningStep}
+
+${gradleBuildSteps("project")}`);
+}
+
+const reactNativeAndroidWorkflow = androidWorkflow("React Native", 45, `${setGradleVersionCodeStep("project/android/app", 1)}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+${nodeModulesCacheStep("project")}
+
+      - name: Install dependencies
+        working-directory: project
+        run: npm ci || npm install
+
+${setUpJavaStep}
+
+${gradleCacheStep("project/android")}
+
+${fetchAndroidCredentialsStep}
+
+${configureGradleSigningStep}
+
+${gradleBuildSteps("project/android")}`);
+
+const flutterAndroidWorkflow = androidWorkflow("Flutter", 45, `${setUpJavaStep}
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+${flutterPubCacheStep("project")}
+
+${gradleCacheStep("project/android")}
+
+      - name: Install Flutter dependencies
+        working-directory: project
+        run: flutter pub get
+
+${fetchAndroidCredentialsStep}
+
+${configureGradleSigningStep}
+
+      - name: Build \${{ inputs.output_format }}
+        working-directory: project
+        run: |
+          # --build-number becomes the versionCode (it overrides pubspec.yaml's +N).
+          if [ "$OUTPUT_FORMAT" = "apk" ]; then
+            flutter build apk --release --build-number="$BUILD_NUMBER"
+            OUTPUT=build/app/outputs/flutter-apk/app-release.apk
+          else
+            flutter build appbundle --release --build-number="$BUILD_NUMBER"
+            OUTPUT=build/app/outputs/bundle/release/app-release.aab
+          fi
+          if [ ! -f "$OUTPUT" ]; then
+            echo "The build finished but $OUTPUT was not found."
+            exit 1
+          fi
+          cp "$OUTPUT" "$GITHUB_WORKSPACE/app.$OUTPUT_FORMAT"
+        env:
+          OUTPUT_FORMAT: \${{ inputs.output_format }}
+          BUILD_NUMBER: \${{ inputs.build_number }}`);
+
+const expoAndroidWorkflow = androidWorkflow("Expo", 45, `      - name: Set versionCode and package
+        working-directory: project
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = "app.json";
+            const json = JSON.parse(fs.readFileSync(path, "utf8"));
+            json.expo ||= {};
+            json.expo.android ||= {};
+            json.expo.android.versionCode = Number(process.env.BUILD_NUMBER);
+            // eas build stops to ask for a package name when there is none.
+            json.expo.android.package ||= process.env.APP_IDENTIFIER;
+            fs.writeFileSync(path, JSON.stringify(json, null, 2));
+          '
+        env:
+          BUILD_NUMBER: \${{ inputs.build_number }}
+          APP_IDENTIFIER: \${{ inputs.app_identifier }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+${nodeModulesCacheStep("project")}
+
+      - name: Install dependencies
+        working-directory: project
+        run: npm ci || npm install
+
+      - name: Install Expo tooling
+        run: npm install -g eas-cli
+
+${setUpJavaStep}
+
+      - name: Check Expo token
+        env:
+          EXPO_TOKEN: \${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "Missing EXPO_TOKEN GitHub secret. Create an Expo access token at https://expo.dev/accounts/[account]/settings/access-tokens and add it to this repo under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Configure EAS project
+        working-directory: project
+        env:
+          EXPO_TOKEN: \${{ secrets.EXPO_TOKEN }}
+        run: |
+          if node -e "process.exit(require('./app.json').expo?.extra?.eas?.projectId ? 0 : 1)" 2>/dev/null; then
+            echo "EAS project already configured (app.json has expo.extra.eas.projectId)."
+          else
+            echo "No EAS project linked yet — running 'eas init' to create one under this Expo account."
+            eas init --non-interactive --force
+          fi
+
+${fetchAndroidCredentialsStep}
+
+      - name: Write EAS local credentials
+        working-directory: project
+        env:
+          OUTPUT_FORMAT: \${{ inputs.output_format }}
+        run: |
+          mkdir -p android/certs
+          cp "$FEROME_KEYSTORE_PATH" android/certs/upload.keystore
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync("credentials.json", JSON.stringify({
+              android: {
+                keystore: {
+                  keystorePath: "android/certs/upload.keystore",
+                  keystorePassword: process.env.FEROME_KEYSTORE_PASSWORD,
+                  keyAlias: process.env.FEROME_KEY_ALIAS,
+                  keyPassword: process.env.FEROME_KEY_PASSWORD,
+                },
+              },
+            }, null, 2));
+
+            const path = "eas.json";
+            const easJson = fs.existsSync(path)
+              ? JSON.parse(fs.readFileSync(path, "utf8"))
+              : { build: { production: {} } };
+            easJson.build ||= {};
+            easJson.build.production ||= {};
+            easJson.build.production.android = {
+              ...(easJson.build.production.android || {}),
+              credentialsSource: "local",
+              buildType: process.env.OUTPUT_FORMAT === "apk" ? "apk" : "app-bundle",
+            };
+            fs.writeFileSync(path, JSON.stringify(easJson, null, 2));
+          '
+
+      - name: Initialize git repository for EAS
+        working-directory: project
+        run: |
+          git init
+          git config user.name "Ferome"
+          git config user.email "builds@ferome.local"
+          git add -A -- ':!node_modules' ':!.expo' ':!dist' ':!build'
+          git commit -m "Ferome build snapshot" --allow-empty
+
+      - name: Build \${{ inputs.output_format }}
+        working-directory: project
+        env:
+          EXPO_TOKEN: \${{ secrets.EXPO_TOKEN }}
+        run: |
+          eas build --platform android --profile production --local --non-interactive --output "../app.\${{ inputs.output_format }}"`);
+
+const mauiAndroidWorkflow = androidWorkflow("MAUI", 60, `      - name: Detect MAUI project file and Android target framework
+        id: detect
+        run: |
+          CSPROJ=$(find project -maxdepth 2 -iname "*.csproj" -exec grep -liE "<UseMaui>[[:space:]]*true[[:space:]]*</UseMaui>" {} + | head -1)
+          if [ -z "$CSPROJ" ]; then
+            echo "Could not find a .csproj with <UseMaui>true</UseMaui> under project/ (checked root and one level down)."
+            exit 1
+          fi
+
+          TFM=$(grep -oE 'net[0-9]+\\.[0-9]+-android[0-9.]*' "$CSPROJ" | head -1)
+          if [ -z "$TFM" ]; then
+            echo "Could not find an Android target framework (e.g. net8.0-android) in $CSPROJ."
+            exit 1
+          fi
+
+          DOTNET_MAJOR=$(echo "$TFM" | grep -oE '^net[0-9]+' | grep -oE '[0-9]+')
+
+          echo "Found $CSPROJ targeting $TFM"
+          echo "csproj=$CSPROJ" >> "$GITHUB_OUTPUT"
+          echo "tfm=$TFM" >> "$GITHUB_OUTPUT"
+          echo "dotnet_version=$DOTNET_MAJOR.0.x" >> "$GITHUB_OUTPUT"
+
+${nugetCacheStep()}
+
+${setUpJavaStep}
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: \${{ steps.detect.outputs.dotnet_version }}
+
+      - name: Install .NET MAUI Android workload
+        # Only the Android workload installs on Linux. The publish below narrows
+        # TargetFrameworks to the Android one, so the csproj's iOS/Mac Catalyst
+        # targets don't make the build ask for workloads it can't have here.
+        run: dotnet workload install maui-android
+
+${fetchAndroidCredentialsStep}
+
+      - name: Build and publish \${{ inputs.output_format }}
+        env:
+          CSPROJ: \${{ steps.detect.outputs.csproj }}
+          TFM: \${{ steps.detect.outputs.tfm }}
+          OUTPUT_FORMAT: \${{ inputs.output_format }}
+          BUILD_NUMBER: \${{ inputs.build_number }}
+        run: |
+          # ApplicationVersion is the Android versionCode. The env: prefix makes
+          # the signer read the passwords from the environment rather than the
+          # command line.
+          dotnet publish "$CSPROJ" \\
+            -f "$TFM" \\
+            -c Release \\
+            -p:TargetFrameworks="$TFM" \\
+            -p:ApplicationVersion="$BUILD_NUMBER" \\
+            -p:AndroidPackageFormat="$OUTPUT_FORMAT" \\
+            -p:AndroidPackageFormats="$OUTPUT_FORMAT" \\
+            -p:AndroidSdkDirectory="$ANDROID_HOME" \\
+            -p:JavaSdkDirectory="$JAVA_HOME" \\
+            -p:AndroidKeyStore=true \\
+            -p:AndroidSigningKeyStore="$FEROME_KEYSTORE_PATH" \\
+            -p:AndroidSigningKeyAlias="$FEROME_KEY_ALIAS" \\
+            -p:AndroidSigningKeyPass=env:FEROME_KEY_PASSWORD \\
+            -p:AndroidSigningStorePass=env:FEROME_KEYSTORE_PASSWORD
+
+          OUTPUT=$(find "$(dirname "$CSPROJ")/bin/Release/$TFM" -name "*-Signed.$OUTPUT_FORMAT" -print -quit)
+          if [ -z "$OUTPUT" ]; then
+            echo "Build succeeded but no signed .$OUTPUT_FORMAT was found under bin/Release/$TFM/."
+            exit 1
+          fi
+          cp "$OUTPUT" "$GITHUB_WORKSPACE/app.$OUTPUT_FORMAT"`);
