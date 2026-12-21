@@ -1,10 +1,14 @@
 {
   "name": "@ferome/cli",
   "version": "0.1.14",
-  "description": "Build and release pipeline for mobile apps. Expo, React Native, Flutter, Swift, MAUI and KMP, from any OS. Requires a free account at ferome.dev.",
+  "description": "Build and release pipeline for mobile apps. iOS and Android builds for Expo, React Native, Flutter, Swift, Kotlin, MAUI and KMP, from any OS. Requires a free account at ferome.dev.",
   "keywords": [
     "ios",
     "ipa",
+    "android",
+    "aab",
+    "apk",
+    "google-play",
     "xcode",
     "expo",
     "flutter",

@@ -57,11 +57,14 @@ function formatApiError(error: unknown): string | null {
   return String(error);
 }
 
+export type ProjectTypeName = "EXPO" | "XCODE" | "FLUTTER" | "REACT_NATIVE" | "MAUI" | "KMP" | "GRADLE";
+
 export interface Build {
   id: string;
   projectId?: string;
   status: "QUEUED" | "STARTED" | "SUCCESS" | "FAILED";
-  type: "EXPO" | "XCODE" | "FLUTTER" | "REACT_NATIVE" | "MAUI" | "KMP";
+  type: ProjectTypeName;
+  platform?: "IOS" | "ANDROID"; // absent from servers that predate Android builds
   bundleId?: string;
   project?: {
     id: string;
@@ -72,7 +75,8 @@ export interface Build {
   githubRunId?: string | null;
   githubRunUrl?: string | null;
   githubWorkflowUrl?: string | null;
-  ipaUrl?: string;
+  buildNumber?: number | null;
+  ipaUrl?: string; // download URL of the artifact: .ipa (iOS), .aab or .apk (Android)
   logs?: string;
   submittedAt?: string | null;
   submitError?: string | null;
@@ -82,12 +86,12 @@ export interface Build {
 export interface Project {
   id: string;
   name: string;
-  type: "EXPO" | "XCODE" | "FLUTTER" | "REACT_NATIVE" | "MAUI" | "KMP";
+  type: ProjectTypeName;
   bundleId: string;
   githubOwner: string;
   githubRepo: string;
   defaultScheme?: string | null;
-  appleKeyId: string;
+  appleKeyId: string | null;
   createdAt: string;
   updatedAt: string;
   _count: { builds: number };
@@ -101,7 +105,26 @@ export interface AppleApiKey {
   createdAt: string;
 }
 
-export async function triggerBuild(formData: FormData): Promise<{ buildId: string; projectId: string; status: string }> {
+export interface AndroidKeystoreSummary {
+  applicationId: string;
+  keyAlias: string;
+  generated: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AndroidKeystoreExport {
+  applicationId: string;
+  keyAlias: string;
+  keystoreBase64: string;
+  storePassword: string;
+  keyPassword: string;
+  generated: boolean;
+}
+
+export async function triggerBuild(
+  formData: FormData
+): Promise<{ buildId: string; projectId: string; status: string; keystoreGenerated?: boolean }> {
   return request("/builds", {
     method: "POST",
     body: formData,
@@ -147,4 +170,31 @@ export async function renameAppleKey(appleKeyId: string, name: string): Promise<
 
 export async function deleteAppleKey(appleKeyId: string): Promise<void> {
   return request(`/builds/keys/${encodeURIComponent(appleKeyId)}`, { method: "DELETE" });
+}
+
+export async function listKeystores(): Promise<AndroidKeystoreSummary[]> {
+  return request<AndroidKeystoreSummary[]>("/builds/keystores");
+}
+
+export async function saveKeystore(data: {
+  applicationId: string;
+  keystoreBase64: string;
+  keyAlias: string;
+  storePassword: string;
+  keyPassword?: string;
+  replace?: boolean;
+}): Promise<void> {
+  return request("/builds/keystores", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export async function exportKeystore(applicationId: string): Promise<AndroidKeystoreExport> {
+  return request<AndroidKeystoreExport>(`/builds/keystores/${encodeURIComponent(applicationId)}/export`);
+}
+
+export async function deleteKeystore(applicationId: string): Promise<void> {
+  return request(`/builds/keystores/${encodeURIComponent(applicationId)}`, { method: "DELETE" });
 }

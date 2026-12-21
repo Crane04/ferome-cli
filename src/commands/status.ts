@@ -11,6 +11,16 @@ function statusColor(status: Build["status"]): string {
   }
 }
 
+// "IPA", "AAB" or "APK", from the stored artifact's file name.
+export function artifactLabel(build: Build): string {
+  if (build.platform !== "ANDROID") return "IPA";
+  return build.ipaUrl && /\.apk(\?|$)/.test(build.ipaUrl) ? "APK" : "AAB";
+}
+
+function platformLabel(build: Build): string {
+  return build.platform === "ANDROID" ? "android" : "ios";
+}
+
 export async function statusCommand(buildId: string): Promise<void> {
   if (!getToken()) {
     console.error(chalk.red("Not logged in. Run: ferome login"));
@@ -26,6 +36,10 @@ export async function statusCommand(buildId: string): Promise<void> {
     }
     console.log(`Status : ${statusColor(build.status)}`);
     console.log(`Type   : ${build.type}`);
+    console.log(`Platform: ${build.platform === "ANDROID" ? "Android" : "iOS"}`);
+    if (build.buildNumber != null) {
+      console.log(`Build #: ${build.buildNumber}`);
+    }
     console.log(`Created: ${new Date(build.createdAt).toLocaleString()}`);
 
     if (build.githubRunUrl) {
@@ -35,7 +49,7 @@ export async function statusCommand(buildId: string): Promise<void> {
     }
 
     if (build.ipaUrl) {
-      console.log(`\n${chalk.bold("IPA:")} ${chalk.cyan(build.ipaUrl)}`);
+      console.log(`\n${chalk.bold(`${artifactLabel(build)}:`)} ${chalk.cyan(build.ipaUrl)}`);
     }
 
     if (build.logs && build.status === "FAILED") {
@@ -66,7 +80,7 @@ export async function buildsCommand(): Promise<void> {
     for (const build of builds) {
       const date = new Date(build.createdAt).toLocaleDateString();
       const name = build.project?.name ?? build.bundleId ?? "unknown";
-      console.log(`${chalk.cyan(build.id.slice(0, 12))}  ${statusColor(build.status).padEnd(10)}  ${build.type.padEnd(5)}  ${date}  ${name}`);
+      console.log(`${chalk.cyan(build.id.slice(0, 12))}  ${statusColor(build.status).padEnd(10)}  ${build.type.padEnd(5)}  ${platformLabel(build).padEnd(7)}  ${date}  ${name}`);
     }
   } catch (err: unknown) {
     console.error(chalk.red(err instanceof Error ? err.message : String(err)));
