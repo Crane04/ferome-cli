@@ -113,6 +113,8 @@ Any flag you omit is either auto-detected (bundle ID, application ID, Xcode sche
 
 Every build gets a fresh build number. For iOS it's one more than the latest build App Store Connect has for the bundle ID. For Android it's one more than your last Ferome Android build of the app, and never lower than the `versionCode` in your project files: if Google Play already has a higher `versionCode`, raise yours locally once and Ferome counts up from there. Auto-submit to Google Play isn't available yet; upload the `.aab` in the Play Console.
 
+Flutter builds use the same Flutter version as your machine: the version pinned in `.fvmrc` if you use FVM, otherwise the output of `flutter --version`. If neither can be read, the build uses the latest stable Flutter. Workflows written before this always use the latest stable: run `ferome init --force` to update them.
+
 Settings used for a successful build are remembered in `.ferome/config.json` in the project directory, so subsequent `ferome build` runs in the same project need fewer flags/prompts. Files matching `node_modules/`, `.git/`, `.ferome/`, `.dart_tool/`, `.gradle/`, `.expo/`, `dist/`, `build/`, `bin/`, `obj/`, `*.ipa`, `*.aab`, `*.apk` and `*.zip` are excluded from the upload. iOS uploads also leave out `android/`, `ios/Pods/`, `ios/.symlinks/` and `ios/Flutter/ephemeral/`; Android uploads leave out `ios/`, `iosApp/` and `local.properties` (it holds your machine's SDK path).
 
 ### `ferome status <buildId>`

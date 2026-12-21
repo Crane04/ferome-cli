@@ -896,6 +896,28 @@ ${submitToAppStoreConnectSteps}
           BUILD_ID: \${{ inputs.build_id }}
 `;
 
+// Installs the Flutter version the CLI found locally (written to the upload as
+// .ferome-flutter-version), so a new Flutter release can't break a build that
+// works on the developer's machine. Without the file: latest stable.
+const setUpFlutterSteps = `      - name: Pick Flutter version
+        id: flutter_version
+        run: |
+          if [ -f project/.ferome-flutter-version ]; then
+            VERSION=$(tr -d '[:space:]' < project/.ferome-flutter-version)
+            echo "Building with Flutter $VERSION, the version used locally"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "channel=any" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Flutter version recorded, using the latest stable"
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: \${{ steps.flutter_version.outputs.channel }}
+          flutter-version: \${{ steps.flutter_version.outputs.version }}`;
+
 const flutterWorkflow = `name: Ferome Flutter iOS Build
 
 "on":
@@ -934,10 +956,7 @@ ${loadEnvStep}
           # in the Xcode build below.
           sed -i '' -E "s/^(version: *[0-9]+\\.[0-9]+\\.[0-9]+)\\+[0-9]+\$/\\1+\${{ inputs.build_number }}/" pubspec.yaml
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
+${setUpFlutterSteps}
 
 ${flutterPubCacheStep("project")}
 
@@ -1716,10 +1735,7 @@ ${gradleBuildSteps("project/android")}`);
 
 const flutterAndroidWorkflow = androidWorkflow("Flutter", 45, `${setUpJavaStep}
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
+${setUpFlutterSteps}
 
 ${flutterPubCacheStep("project")}
 

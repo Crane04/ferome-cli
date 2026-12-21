@@ -10,6 +10,8 @@ import {
   detectProjectType,
   findApplicationId,
   findBundleId,
+  findFlutterVersion,
+  FLUTTER_VERSION_FILE,
   findVersionCode,
   findXcodeScheme,
   FeromeProjectConfig,
@@ -221,8 +223,20 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
   const tmpDir = os.tmpdir();
   const zipPath = path.join(tmpDir, `ferome-${Date.now()}.zip`);
 
+  // Flutter: build with the same Flutter version as this machine.
+  const extraFiles: Record<string, string> = {};
+  if (type === "FLUTTER") {
+    const flutterVersion = findFlutterVersion(cwd);
+    if (flutterVersion) {
+      extraFiles[FLUTTER_VERSION_FILE] = `${flutterVersion}\n`;
+      console.log(chalk.dim(`Flutter ${flutterVersion}`));
+    } else {
+      console.log(chalk.yellow("Couldn't read your Flutter version, so the build uses the latest stable Flutter."));
+    }
+  }
+
   try {
-    await zipProject(cwd, zipPath, platform);
+    await zipProject(cwd, zipPath, platform, extraFiles);
     const bytes = fs.statSync(zipPath).size;
     const sizeLabel = bytes < 1024 * 1024
       ? `${(bytes / 1024).toFixed(0)} KB`

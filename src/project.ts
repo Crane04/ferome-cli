@@ -521,7 +521,36 @@ const ALL_PLATFORMS_ZIP_IGNORES = [
   ...ANDROID_ZIP_IGNORES.filter((pattern) => pattern !== "ios/**" && pattern !== "iosApp/**"),
 ];
 
-export function zipProject(dir: string, outputPath: string, platform: Platform | "all" = "ios"): Promise<void> {
+// File the CLI adds to a Flutter upload with the Flutter version to build
+// with. The workflows install exactly that version.
+export const FLUTTER_VERSION_FILE = ".ferome-flutter-version";
+
+// The Flutter version this project builds with locally: FVM's pin if there is
+// one, else the flutter on PATH. Null if neither can be read.
+export function findFlutterVersion(dir: string): string | null {
+  const valid = (v: unknown) => (typeof v === "string" && /^\d+\.\d+\.\d+([-+.][0-9A-Za-z.]+)?$/.test(v.trim()) ? v.trim() : null);
+
+  for (const [file, field] of [[".fvmrc", "flutter"], [".fvm/fvm_config.json", "flutterSdkVersion"]] as const) {
+    try {
+      const pinned = valid(JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"))[field]);
+      if (pinned) return pinned;
+    } catch {}
+  }
+
+  try {
+    const out = execSync("flutter --version --machine", { cwd: dir, stdio: ["ignore", "pipe", "ignore"], timeout: 60000 }).toString();
+    return valid((JSON.parse(out.slice(out.indexOf("{"))) as { frameworkVersion?: string }).frameworkVersion);
+  } catch {
+    return null;
+  }
+}
+
+export function zipProject(
+  dir: string,
+  outputPath: string,
+  platform: Platform | "all" = "ios",
+  extraFiles: Record<string, string> = {}
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const output = fs.createWriteStream(outputPath);
     const archive = archiver("zip", { zlib: { level: 6 } });
@@ -539,6 +568,10 @@ export function zipProject(dir: string, outputPath: string, platform: Platform |
         ...(platform === "all" ? ALL_PLATFORMS_ZIP_IGNORES : platform === "android" ? ANDROID_ZIP_IGNORES : IOS_ZIP_IGNORES),
       ],
     });
+
+    for (const [name, content] of Object.entries(extraFiles)) {
+      archive.append(content, { name });
+    }
 
     archive.finalize();
   });
