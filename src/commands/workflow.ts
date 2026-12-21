@@ -31,6 +31,9 @@ const WORKFLOW_FILES: Record<Platform, Partial<Record<KnownProjectType, string>>
   },
 };
 
+// Dispatched by `ferome update`. Must match UPDATE_WORKFLOW in ferome-server/src/lib/workflows.ts.
+export const UPDATE_WORKFLOW_FILE = "expo-update.yml";
+
 const PLATFORM_LABEL: Record<Platform, string> = { ios: "iOS", android: "Android" };
 
 export function workflowFileFor(type: KnownProjectType, platform: Platform): string | undefined {
@@ -63,6 +66,18 @@ export function workflowCommand(opts: WorkflowOptions): void {
     fs.writeFileSync(workflowPath, workflowTemplate(type, platform), "utf8");
     console.log(chalk.green(`Created ${relativePath}`));
     created++;
+  }
+
+  if (type === "EXPO") {
+    const updatePath = path.join(workflowsDir, UPDATE_WORKFLOW_FILE);
+    const relativePath = path.relative(cwd, updatePath);
+    if (fs.existsSync(updatePath) && !opts.force) {
+      console.log(chalk.yellow(`Update workflow already exists: ${relativePath}`));
+    } else {
+      fs.writeFileSync(updatePath, expoUpdateWorkflow, "utf8");
+      console.log(chalk.green(`Created ${relativePath}`));
+      created++;
+    }
   }
 
   if (created === 0) {
@@ -243,6 +258,64 @@ const selectEasProfileJs = `            function selectEasProfile(easJson) {
               console.log("EAS build profile: " + name);
               return easBuild;
             }`;
+
+// Gives the app a runtime version when app.json sets none. Run by both the
+// Expo builds and the update workflow, so an update's runtime version always
+// matches the builds it's meant for.
+const ensureRuntimeVersionJs = `json.expo.runtimeVersion ||= { policy: "appVersion" };`;
+
+// Points an Expo build at Ferome's update server when the app has
+// expo-updates: the update URL, the channel (the build's env profile) and the
+// certificate updates must be signed with. An app already configured for
+// another update server (EAS Update) is left alone.
+const configureUpdatesScript = String.raw`const fs = require("fs");
+const config = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/ferome_updates.json", "utf8"));
+const json = JSON.parse(fs.readFileSync("app.json", "utf8"));
+json.expo ||= {};
+const updates = json.expo.updates || {};
+
+if (updates.enabled === false) {
+  console.log("expo.updates.enabled is false in app.json, so this build won't check for updates.");
+  process.exit(0);
+}
+if (updates.url && new URL(updates.url).origin !== new URL(config.url).origin) {
+  console.log("app.json sends updates to " + updates.url + ", so this build won't get Ferome updates. Remove expo.updates.url to use Ferome updates.");
+  process.exit(0);
+}
+
+${ensureRuntimeVersionJs}
+fs.writeFileSync("ferome-updates-certificate.pem", config.certificatePem);
+json.expo.updates = {
+  ...updates,
+  enabled: true,
+  url: config.url,
+  codeSigningCertificate: "./ferome-updates-certificate.pem",
+  codeSigningMetadata: config.codeSigningMetadata,
+  requestHeaders: { ...(updates.requestHeaders || {}), "expo-channel-name": config.channel },
+};
+fs.writeFileSync("app.json", JSON.stringify(json, null, 2));
+
+if (fs.existsSync("ios/Podfile") || fs.existsSync("android/app/build.gradle") || fs.existsSync("android/app/build.gradle.kts")) {
+  console.log("::warning::This project has its own ios/android folders, which EAS builds as they are, so the updates settings Ferome added to app.json won't reach the app. Run npx expo prebuild and commit the result, or add the settings to the native projects yourself.");
+}
+console.log("Ferome updates on, channel: " + (process.env.FEROME_ENV_PROFILE || "default"));`;
+
+function configureUpdatesStep(platform: Platform): string {
+  return `      - name: Configure Ferome updates
+        working-directory: project
+        run: |
+          if [ ! -f node_modules/expo-updates/package.json ]; then
+            echo "expo-updates isn't installed, so this build won't receive over-the-air updates. To turn them on: npx expo install expo-updates"
+            exit 0
+          fi
+          UPLOAD_URL="\${{ inputs.upload_url }}"
+          BASE_URL=$(echo "$UPLOAD_URL" | sed -E 's#(https?://[^/]+).*#\\1#')
+          curl -f -sS "$BASE_URL/webhook/updates-config?buildId=\${{ inputs.build_id }}" -o "$RUNNER_TEMP/ferome_updates.json"
+          node <<'FEROME_JS'
+${configureUpdatesScript.split("\n").map((line) => (line ? `          ${line}` : "")).join("\n")}
+          FEROME_JS
+          echo "Runtime version: $(npx expo-updates runtimeversion:resolve --platform ${platform} 2>/dev/null | tail -n 1)"`;
+}
 
 // Bumps CURRENT_PROJECT_VERSION in every project.pbxproj under a raw Xcode project
 // so each dispatch produces a strictly higher CFBundleVersion than the last -- ASC
@@ -501,6 +574,8 @@ ${nodeModulesCacheStep("project")}
       - name: Install Expo tooling
         run: npm install -g eas-cli
 
+${configureUpdatesStep("ios")}
+
       - name: Write Apple API key
         run: |
           mkdir -p private_keys
@@ -623,6 +698,7 @@ ${selectEasProfileJs}
           git add -A -- ':!node_modules' ':!.expo' ':!dist' ':!build'
           # .env is usually gitignored, but the EAS build only sees what's committed here.
           if [ -f .env ]; then git add -f .env; fi
+          if [ -f ferome-updates-certificate.pem ]; then git add -f ferome-updates-certificate.pem; fi
           git commit -m "Ferome build snapshot" --allow-empty
 
       - name: Build iOS app
@@ -1709,6 +1785,8 @@ ${nodeModulesCacheStep("project")}
       - name: Install Expo tooling
         run: npm install -g eas-cli
 
+${configureUpdatesStep("android")}
+
 ${setUpJavaStep}
 
       - name: Check Expo token
@@ -1778,6 +1856,7 @@ ${selectEasProfileJs}
           git add -A -- ':!node_modules' ':!.expo' ':!dist' ':!build'
           # .env is usually gitignored, but the EAS build only sees what's committed here.
           if [ -f .env ]; then git add -f .env; fi
+          if [ -f ferome-updates-certificate.pem ]; then git add -f ferome-updates-certificate.pem; fi
           git commit -m "Ferome build snapshot" --allow-empty
 
       - name: Build \${{ inputs.output_format }}
@@ -1786,6 +1865,202 @@ ${selectEasProfileJs}
           EXPO_TOKEN: \${{ secrets.EXPO_TOKEN }}
         run: |
           eas build --platform android --profile "$FEROME_EAS_PROFILE" --local --non-interactive --output "../app.\${{ inputs.output_format }}"`);
+
+// ---------------------------------------------------------------------------
+// Over-the-air updates (Expo)
+// ---------------------------------------------------------------------------
+
+const uploadExportScript = String.raw`// Uploads an expo export directory to Ferome in one multipart request: every
+// file as its own part named by its path under the directory, plus the runtime
+// versions and the public Expo config. Uses only Node 18+ built-ins.
+import fs from "node:fs";
+import path from "node:path";
+
+const [dir, url] = process.argv.slice(2);
+const form = new FormData();
+let count = 0;
+
+function walk(current) {
+  for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+    const full = path.join(current, entry.name);
+    if (entry.isDirectory()) walk(full);
+    else if (entry.isFile()) {
+      const rel = path.relative(dir, full).split(path.sep).join("/");
+      form.append(rel, new Blob([fs.readFileSync(full)]), path.basename(full));
+      count++;
+    }
+  }
+}
+walk(dir);
+
+for (const [field, envName] of [
+  ["runtime_version_ios", "RUNTIME_VERSION_IOS"],
+  ["runtime_version_android", "RUNTIME_VERSION_ANDROID"],
+]) {
+  if (process.env[envName]) form.append(field, process.env[envName]);
+}
+if (process.env.EXPO_CONFIG_FILE && fs.existsSync(process.env.EXPO_CONFIG_FILE)) {
+  form.append("expo_config", fs.readFileSync(process.env.EXPO_CONFIG_FILE, "utf8"));
+}
+
+const res = await fetch(url, { method: "POST", body: form });
+const text = await res.text();
+if (!res.ok) {
+  console.error("Ferome rejected the update (" + res.status + "): " + text);
+  process.exit(1);
+}
+console.log("Uploaded " + count + " files.");
+console.log(text);`;
+
+// The runtime version expo-updates will report for a platform: what
+// runtimeversion:resolve says (the same resolver native builds use), or for
+// expo-updates versions without it, a plain string or the appVersion policy.
+const resolveRuntimeVersionsScript = String.raw`resolve_runtime_version() {
+  local platform="$1" out rv
+  out=$(npx expo-updates runtimeversion:resolve --platform "$platform" 2>/dev/null | tail -n 1) || out=""
+  rv=$(node -e 'try { const o = JSON.parse(process.argv[1]); if (typeof o.runtimeVersion === "string") console.log(o.runtimeVersion); } catch {}' "$out")
+  if [ -z "$rv" ]; then
+    rv=$(node -e '
+      const c = JSON.parse(require("fs").readFileSync(process.env.RUNNER_TEMP + "/expo_config.json", "utf8"));
+      const rv = (c[process.argv[1]] || {}).runtimeVersion || c.runtimeVersion;
+      if (typeof rv === "string") console.log(rv);
+      else if (rv && rv.policy === "appVersion" && c.version) console.log(c.version);
+    ' "$platform")
+  fi
+  if [ -z "$rv" ]; then
+    echo "Couldn't work out the $platform runtime version. Set expo.runtimeVersion in app.json, or update expo-updates." >&2
+    return 1
+  fi
+  echo "$rv"
+}`;
+
+export const expoUpdateWorkflow = `name: Ferome Expo Update
+
+"on":
+  workflow_dispatch:
+    inputs:
+      project_url:
+        required: true
+        type: string
+      update_ids:
+        required: true
+        type: string
+      platform:
+        description: all, ios or android
+        required: false
+        type: string
+        default: all
+      callback_url:
+        required: true
+        type: string
+      upload_url:
+        required: true
+        type: string
+      env_url:
+        required: true
+        type: string
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Notify Ferome started
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" \\
+            -H "Content-Type: application/json" \\
+            -d "$(printf '{"status":"started","run_id":"%s"}' "$GITHUB_RUN_ID")"
+        env:
+          CALLBACK_URL: \${{ inputs.callback_url }}
+
+      - name: Check platform
+        run: |
+          case "$PLATFORM" in
+            all|ios|android) ;;
+            *) echo "platform must be all, ios or android, got: $PLATFORM"; exit 1 ;;
+          esac
+        env:
+          PLATFORM: \${{ inputs.platform }}
+
+      - name: Download project
+        run: |
+          curl -L "\${{ inputs.project_url }}" -o project.zip
+          unzip -q project.zip -d project
+
+      - name: Load Ferome environment variables
+        run: |
+          curl -f -sS "\${{ inputs.env_url }}" -o "$RUNNER_TEMP/ferome_env.json"
+          node <<'FEROME_JS'
+${loadEnvScript.split("\n").map((line) => (line ? `          ${line}` : "")).join("\n")}
+          FEROME_JS
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+${nodeModulesCacheStep("project")}
+
+      - name: Install dependencies
+        working-directory: project
+        run: npm ci || npm install
+
+      - name: Check expo-updates
+        working-directory: project
+        run: |
+          if [ ! -f node_modules/expo-updates/package.json ]; then
+            echo "expo-updates isn't installed. Run npx expo install expo-updates, then make a new build with ferome build: only builds made with it can receive updates."
+            exit 1
+          fi
+          node -e '
+            const fs = require("fs");
+            const json = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            json.expo ||= {};
+            ${ensureRuntimeVersionJs}
+            fs.writeFileSync("app.json", JSON.stringify(json, null, 2));
+          '
+
+      - name: Export update
+        working-directory: project
+        run: |
+          if [ "$PLATFORM" = "all" ]; then PLATFORMS="ios android"; else PLATFORMS="$PLATFORM"; fi
+          ARGS=""
+          for P in $PLATFORMS; do ARGS="$ARGS --platform $P"; done
+          npx expo export $ARGS --output-dir dist
+          npx expo config --json --type public > "$RUNNER_TEMP/expo_config.json"
+        env:
+          PLATFORM: \${{ inputs.platform }}
+
+      - name: Resolve runtime versions
+        working-directory: project
+        run: |
+${resolveRuntimeVersionsScript.split("\n").map((line) => (line ? `          ${line}` : "")).join("\n")}
+          for P in $(node -e 'console.log(Object.keys(require("./dist/metadata.json").fileMetadata).join(" "))'); do
+            RV=$(resolve_runtime_version "$P")
+            echo "$P runtime version: $RV"
+            echo "RUNTIME_VERSION_$(echo "$P" | tr a-z A-Z)=$RV" >> "$GITHUB_ENV"
+          done
+
+      - name: Publish update to Ferome
+        working-directory: project
+        run: |
+          cat > "$RUNNER_TEMP/ferome_upload.mjs" <<'FEROME_JS'
+${uploadExportScript.split("\n").map((line) => (line ? `          ${line}` : "")).join("\n")}
+          FEROME_JS
+          node "$RUNNER_TEMP/ferome_upload.mjs" dist "\${{ inputs.upload_url }}"
+        env:
+          EXPO_CONFIG_FILE: \${{ runner.temp }}/expo_config.json
+
+      - name: Notify Ferome failure
+        if: failure() || cancelled()
+        run: |
+          curl -sS -X POST "$CALLBACK_URL" \\
+            -H "Content-Type: application/json" \\
+            -d "$(printf '{"status":"failed","run_id":"%s"}' "$GITHUB_RUN_ID")"
+        env:
+          CALLBACK_URL: \${{ inputs.callback_url }}
+`;
 
 const mauiAndroidWorkflow = androidWorkflow("MAUI", 60, `      - name: Detect MAUI project file and Android target framework
         id: detect

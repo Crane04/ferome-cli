@@ -54,6 +54,10 @@ Works with Expo, React Native, Flutter, Swift (native Xcode), Kotlin/Java (nativ
 | `ferome env unset KEY` | Remove variables |
 | `ferome env import <file>` | Import a `.env` file |
 | `ferome env profile list\|create\|rename\|default\|delete` | Manage env profiles |
+| `ferome update` | Publish an over-the-air update of an Expo app |
+| `ferome updates list` | List updates; the live one on each channel is marked `LIVE` |
+| `ferome updates rollback` | Undo the live update on a channel |
+| `ferome updates republish <id>` | Make an older update live again |
 | `ferome expo token` | Show how to create and save the `EXPO_TOKEN` secret |
 | `ferome reset` | Clear the local `.ferome/config.json` for this project |
 
@@ -81,6 +85,8 @@ Detects your project type (see [Project detection](#project-detection)) and writ
 | `--force` | Overwrite existing Ferome workflow files |
 | `--type <EXPO\|FLUTTER\|REACT_NATIVE\|MAUI\|KMP\|XCODE\|GRADLE>` | Skip auto-detection and set the project type explicitly |
 | `--platform <ios\|android\|all>` | Write only one platform's workflow. Default: every platform the project has |
+
+Expo projects also get `.github/workflows/expo-update.yml`, which `ferome update` runs (see [Over-the-air updates](#over-the-air-updates)).
 
 A workflow that already exists is skipped (not overwritten) unless you pass `--force`. Commit and push the workflow files before running `ferome build`. Ferome dispatches them as GitHub Actions `workflow_dispatch` runs in your own repo.
 
@@ -207,6 +213,40 @@ ferome keystore remove <appId>
 ```
 
 The keystore overrides the project's own release `signingConfig`, so you don't need one in `build.gradle`.
+
+## Over-the-air updates
+
+Expo apps can get JavaScript and asset changes without a new store build. Ferome runs the update server itself: no EAS Update account is needed.
+
+**Set up once:**
+
+1. Install expo-updates: `npx expo install expo-updates`
+2. Run `ferome init --force` to get the latest workflows, including `expo-update.yml`, then commit and push them.
+3. Build with `ferome build`. Only builds made after this can receive updates.
+
+**Publish:**
+
+```sh
+ferome update -m "Fix checkout button"                    # default profile
+ferome update --profile staging -m "Try new onboarding"
+ferome update --platform android
+```
+
+`ferome update` exports the app's bundle in your repo's GitHub Actions (a Linux runner) with the profile's environment variables, and Ferome publishes it. Apps download it in the background and run it the next time they open.
+
+**Channels are env profiles.** A build made with `--profile staging` only gets updates published with `--profile staging`. Renaming a profile doesn't cut off apps built with it.
+
+**Runtime versions.** An update only reaches builds with the same runtime version, so an update that needs new native code can't break an older build. If `app.json` sets no `runtimeVersion`, Ferome uses `{ "policy": "appVersion" }`, so builds and updates of the same `version` match. Bump `version` when you change native code (add a native module, upgrade Expo) and make a new build.
+
+**Rollback:**
+
+```sh
+ferome updates list --profile production
+ferome updates rollback --profile production   # back to the previous update, or the build's own bundle
+ferome updates republish <updateId>             # make an older update live again
+```
+
+Every update is code-signed with a key Ferome keeps for the project, and builds only accept updates signed with it. If `app.json` already sends updates elsewhere (`expo.updates.url`, such as EAS Update), Ferome leaves that alone. Projects with their own checked-in `ios/` and `android/` folders need the updates settings added to the native projects; the build log warns when that's the case. Updates are available for Expo apps only so far.
 
 ## Expo token setup
 

@@ -280,3 +280,47 @@ export async function updateEnvProfile(projectId: string, name: string, data: { 
 export async function deleteEnvProfile(projectId: string, name: string): Promise<void> {
   return request(envPath(projectId, `/profiles/${encodeURIComponent(name)}`), { method: "DELETE" });
 }
+
+// ---- Over-the-air updates ----
+
+export interface UpdateView {
+  id: string;
+  projectId: string;
+  channelName: string;
+  kind: "PUBLISH" | "REPUBLISH" | "ROLLBACK";
+  status: "QUEUED" | "STARTED" | "PUBLISHED" | "FAILED";
+  message: string | null;
+  sourceUpdateId: string | null;
+  githubRunId: string | null;
+  logs: string | null;
+  createdAt: string;
+  live?: boolean; // only from listUpdates
+  manifests: Array<{ id: string; platform: "IOS" | "ANDROID"; runtimeVersion: string; rollBackToEmbedded: boolean }>;
+  project?: { githubOwner: string; githubRepo: string; name: string };
+}
+
+export async function createUpdate(
+  formData: FormData
+): Promise<{ updates: Array<{ id: string; projectId: string; channel: string; status: string }> }> {
+  return request("/updates", { method: "POST", body: formData });
+}
+
+export async function listUpdates(params: { projectId?: string; channel?: string; limit?: number } = {}): Promise<UpdateView[]> {
+  const query = new URLSearchParams();
+  if (params.projectId) query.set("projectId", params.projectId);
+  if (params.channel) query.set("channel", params.channel);
+  if (params.limit) query.set("limit", String(params.limit));
+  return request(`/updates?${query}`);
+}
+
+export async function getUpdate(updateId: string): Promise<UpdateView> {
+  return request(`/updates/${encodeURIComponent(updateId)}`);
+}
+
+export async function rollbackUpdate(updateId: string): Promise<UpdateView> {
+  return request(`/updates/${encodeURIComponent(updateId)}/rollback`, { method: "POST" });
+}
+
+export async function republishUpdate(updateId: string): Promise<UpdateView> {
+  return request(`/updates/${encodeURIComponent(updateId)}/republish`, { method: "POST" });
+}

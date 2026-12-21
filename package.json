@@ -21,6 +21,8 @@
     "mobile",
     "kotlin-multiplatform",
     "maui",
+    "ota",
+    "expo-updates",
     "cli"
   ],
   "homepage": "https://ferome.dev",
