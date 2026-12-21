@@ -13,6 +13,7 @@ import {
   findVersionCode,
   findXcodeScheme,
   FeromeProjectConfig,
+  normalizeGitHubRepo,
   Platform,
   readProjectConfig,
   saveProjectConfig,
@@ -26,6 +27,7 @@ import { artifactLabel } from "./status.js";
 interface BuildOptions {
   projectName?: string;
   platform?: string;
+  profile?: string;
   bundleId?: string;
   applicationId?: string;
   format?: string;
@@ -47,13 +49,6 @@ async function promptWithDefault(question: string, defaultValue: string | null):
 
   const answer = await prompt(`${question} (${defaultValue}): `);
   return answer || defaultValue;
-}
-
-function normalizeGitHubRepo(input: string): string {
-  const trimmed = input.trim();
-  const withoutProtocol = trimmed.replace(/^https?:\/\//, "").replace(/^git@github\.com:/, "github.com/");
-  const withoutHost = withoutProtocol.replace(/^github\.com\//, "");
-  return withoutHost.replace(/\.git$/, "").replace(/^\/+|\/+$/g, "");
 }
 
 // --platform, else the only platform the project has, else the one built last
@@ -165,6 +160,9 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
   formData.append("type", type);
   formData.append("githubRepo", repo);
   if (opts.projectName) formData.append("projectName", opts.projectName);
+  // Deliberately not remembered between builds: without --profile it's always
+  // the project's default, so a one-off staging build can't leak into the next.
+  if (opts.profile) formData.append("envProfile", opts.profile);
 
   // Settings to remember in .ferome/config.json once the build is queued.
   let savedSettings: FeromeProjectConfig;
@@ -246,6 +244,9 @@ export async function buildCommand(opts: BuildOptions): Promise<void> {
     const result = await triggerBuild(formData);
     uploadSpinner.succeed(`Build queued. ID: ${chalk.cyan(result.buildId)} Project: ${chalk.cyan(result.projectId)}`);
     console.log(chalk.dim(`View on the dashboard: ${chalk.cyan(`${DASHBOARD_URL}/builds/${result.buildId}`)}`));
+    if (result.envProfile) {
+      console.log(`Profile: ${chalk.cyan(result.envProfile.name)}${result.envProfile.isDefault ? chalk.dim(" (default)") : ""}`);
+    }
 
     if (result.keystoreGenerated) {
       console.log(chalk.yellow("\nFerome created a new upload keystore for this app and will sign every Android build with it."));

@@ -76,6 +76,7 @@ export interface Build {
   githubRunUrl?: string | null;
   githubWorkflowUrl?: string | null;
   buildNumber?: number | null;
+  envProfileName?: string | null;
   ipaUrl?: string; // download URL of the artifact: .ipa (iOS), .aab or .apk (Android)
   logs?: string;
   submittedAt?: string | null;
@@ -124,7 +125,13 @@ export interface AndroidKeystoreExport {
 
 export async function triggerBuild(
   formData: FormData
-): Promise<{ buildId: string; projectId: string; status: string; keystoreGenerated?: boolean }> {
+): Promise<{
+  buildId: string;
+  projectId: string;
+  status: string;
+  keystoreGenerated?: boolean;
+  envProfile?: { name: string; isDefault: boolean };
+}> {
   return request("/builds", {
     method: "POST",
     body: formData,
@@ -197,4 +204,79 @@ export async function exportKeystore(applicationId: string): Promise<AndroidKeys
 
 export async function deleteKeystore(applicationId: string): Promise<void> {
   return request(`/builds/keystores/${encodeURIComponent(applicationId)}`, { method: "DELETE" });
+}
+
+// Creates (or finds) the project for this repo + bundle/application ID without
+// building it, so env variables can be set before the first build.
+export async function registerProject(data: {
+  type: ProjectTypeName;
+  platform: "IOS" | "ANDROID";
+  bundleId: string;
+  githubRepo: string;
+  projectName?: string;
+}): Promise<{ projectId: string; name: string; created: boolean }> {
+  return request("/builds/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+// ---- Env profiles and variables ----
+
+export interface EnvVariableView {
+  key: string;
+  secret: boolean;
+  value: string | null; // null for secret variables: they're write-only
+  updatedAt: string;
+}
+
+export interface ProjectEnv {
+  shared: EnvVariableView[];
+  profiles: Array<{ name: string; isDefault: boolean; variables: EnvVariableView[] }>;
+}
+
+function envPath(projectId: string, rest = ""): string {
+  return `/builds/projects/${encodeURIComponent(projectId)}/env${rest}`;
+}
+
+export async function getProjectEnv(projectId: string): Promise<ProjectEnv> {
+  return request<ProjectEnv>(envPath(projectId));
+}
+
+export async function setEnvVariables(
+  projectId: string,
+  profile: string | null, // null = shared
+  variables: Array<{ key: string; value: string; secret?: boolean }>
+): Promise<void> {
+  return request(envPath(projectId, "/variables"), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profile, variables }),
+  });
+}
+
+export async function deleteEnvVariable(projectId: string, profile: string | null, key: string): Promise<void> {
+  const query = profile ? `?profile=${encodeURIComponent(profile)}` : "";
+  return request(envPath(projectId, `/variables/${encodeURIComponent(key)}${query}`), { method: "DELETE" });
+}
+
+export async function createEnvProfile(projectId: string, name: string, copyFrom?: string): Promise<void> {
+  return request(envPath(projectId, "/profiles"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, copyFrom }),
+  });
+}
+
+export async function updateEnvProfile(projectId: string, name: string, data: { name?: string; isDefault?: true }): Promise<void> {
+  return request(envPath(projectId, `/profiles/${encodeURIComponent(name)}`), {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteEnvProfile(projectId: string, name: string): Promise<void> {
+  return request(envPath(projectId, `/profiles/${encodeURIComponent(name)}`), { method: "DELETE" });
 }
